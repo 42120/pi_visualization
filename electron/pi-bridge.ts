@@ -1,5 +1,5 @@
-import type { PiStatus, PiEvent } from './types'
-import type { Model } from '@earendil-works/pi-ai'
+import type { PiStatus, PiEvent, ProviderInfo, ModelInfo, OAuthProviderSummary } from './types'
+import type { Model, OAuthLoginCallbacks } from '@earendil-works/pi-ai'
 
 // ===== 类型定义 =====
 
@@ -19,6 +19,16 @@ export interface PiBridge {
   getAvailableModels: () => Array<{ id: string; name: string }>
   getSessionInfo: () => Record<string, unknown>
   dispose: () => void
+  // 认证管理
+  getAllProviders: () => ProviderInfo[]
+  setApiKey: (provider: string, key: string) => void
+  removeApiKey: (provider: string) => void
+  getOAuthProviders: () => OAuthProviderSummary[]
+  oauthLogin: (providerId: string, callbacks: OAuthLoginCallbacks) => Promise<void>
+  oauthLogout: (provider: string) => void
+  // 模型管理
+  getAllModels: () => ModelInfo[]
+  refreshModels: () => Array<{ id: string; name: string }>
 }
 
 // pi SDK 的类型（用于运行时动态导入）
@@ -33,7 +43,7 @@ export async function createPiBridge(options: PiBridgeOptions): Promise<PiBridge
   // 动态导入 pi SDK（ESM-only 包，CJS 必须用 import() 加载）
   const [
     { AuthStorage, createAgentSession, ModelRegistry, SessionManager },
-    { getModel },
+    { getModel, getProviders },
   ] = await Promise.all([
     import('@earendil-works/pi-coding-agent') as Promise<PiSdk>,
     import('@earendil-works/pi-ai') as Promise<PiAi>,
@@ -176,6 +186,72 @@ export async function createPiBridge(options: PiBridgeOptions): Promise<PiBridge
         isStreaming: session.isStreaming,
         model: currentStatus.model,
       }
+    },
+
+    // ===== 认证管理 =====
+
+    getAllProviders() {
+      const allProviders = getProviders()
+      const oauthProviders = authStorage.getOAuthProviders()
+      return (allProviders as string[]).map((p) => {
+        const status = modelRegistry.getProviderAuthStatus(p)
+        const oauth = oauthProviders.find((o) => o.id === p)
+        return {
+          provider: p,
+          displayName: modelRegistry.getProviderDisplayName(p),
+          authStatus: { configured: status.configured, source: status.source, label: status.label },
+          hasOAuth: !!oauth,
+          oauthProviderId: oauth?.id,
+          oauthProviderName: oauth?.name,
+        }
+      })
+    },
+
+    setApiKey(provider: string, key: string) {
+      authStorage.set(provider, { type: 'api_key', key })
+      modelRegistry.refresh()
+    },
+
+    removeApiKey(provider: string) {
+      authStorage.remove(provider)
+      modelRegistry.refresh()
+    },
+
+    getOAuthProviders() {
+      return authStorage.getOAuthProviders().map((o) => ({
+        id: o.id,
+        name: o.name,
+        usesCallbackServer: (o as any).usesCallbackServer,
+      }))
+    },
+
+    async oauthLogin(providerId: string, callbacks: OAuthLoginCallbacks) {
+      await authStorage.login(providerId, callbacks)
+    },
+
+    oauthLogout(provider: string) {
+      authStorage.logout(provider)
+    },
+
+    // ===== 模型管理 =====
+
+    getAllModels() {
+      return modelRegistry.getAll().map((m) => ({
+        id: m.id,
+        name: m.name ?? m.id,
+        provider: m.provider,
+        qualifiedId: `${m.provider}/${m.id}`,
+        hasAuth: modelRegistry.hasConfiguredAuth(m),
+      }))
+    },
+
+    refreshModels() {
+      modelRegistry.refresh()
+      const updated = modelRegistry.getAvailable()
+      return updated.map((m) => ({
+        id: `${m.provider}/${m.id}`,
+        name: m.name ?? m.id,
+      }))
     },
 
     dispose() {

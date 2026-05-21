@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
 import { createPiBridge, type PiBridge } from './pi-bridge'
 
@@ -128,6 +128,113 @@ function setupIPC() {
     try {
       const info = piBridge?.getSessionInfo()
       return { success: true, info }
+    } catch (err) {
+      return { success: false, error: String(err) }
+    }
+  })
+
+  // ===== 认证管理 =====
+
+  // 获取所有供应商及认证状态
+  ipcMain.handle('pi:auth:getAllProviders', async () => {
+    try {
+      const providers = piBridge?.getAllProviders() ?? []
+      return { success: true, providers }
+    } catch (err) {
+      return { success: false, error: String(err) }
+    }
+  })
+
+  // 设置 API Key
+  ipcMain.handle('pi:auth:setApiKey', async (_event, provider: string, key: string) => {
+    try {
+      piBridge?.setApiKey(provider, key)
+      mainWindow?.webContents.send('pi:auth:statusChanged', { provider, configured: true })
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: String(err) }
+    }
+  })
+
+  // 删除 API Key
+  ipcMain.handle('pi:auth:removeApiKey', async (_event, provider: string) => {
+    try {
+      piBridge?.removeApiKey(provider)
+      mainWindow?.webContents.send('pi:auth:statusChanged', { provider, configured: false })
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: String(err) }
+    }
+  })
+
+  // 获取支持 OAuth 的供应商
+  ipcMain.handle('pi:auth:getOAuthProviders', async () => {
+    try {
+      const oauthProviders = piBridge?.getOAuthProviders() ?? []
+      return { success: true, oauthProviders }
+    } catch (err) {
+      return { success: false, error: String(err) }
+    }
+  })
+
+  // OAuth 登录
+  ipcMain.handle('pi:auth:oauthLogin', async (_event, providerId: string) => {
+    try {
+      await piBridge!.oauthLogin(providerId, {
+        onAuth: (info: any) => {
+          if (info.url) shell.openExternal(info.url)
+        },
+        onPrompt: async (prompt: any) => {
+          const response = await mainWindow!.webContents.executeJavaScript(`
+            prompt(${JSON.stringify(prompt.message ?? String(prompt))}, '')
+          `)
+          return response ?? ''
+        },
+        onManualCodeInput: async () => {
+          const response = await mainWindow!.webContents.executeJavaScript(`
+            prompt('请输入授权码', '')
+          `)
+          return response ?? ''
+        },
+        onProgress: (message: string) => {
+          mainWindow?.webContents.send('pi:auth:oauthProgress', message)
+        },
+      })
+      mainWindow?.webContents.send('pi:auth:statusChanged', { provider: providerId, configured: true })
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: String(err) }
+    }
+  })
+
+  // OAuth 登出
+  ipcMain.handle('pi:auth:oauthLogout', async (_event, provider: string) => {
+    try {
+      piBridge?.oauthLogout(provider)
+      mainWindow?.webContents.send('pi:auth:statusChanged', { provider, configured: false })
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: String(err) }
+    }
+  })
+
+  // ===== 模型管理 =====
+
+  // 获取所有模型（含 auth 状态）
+  ipcMain.handle('pi:models:getAll', async () => {
+    try {
+      const models = piBridge?.getAllModels() ?? []
+      return { success: true, models }
+    } catch (err) {
+      return { success: false, error: String(err) }
+    }
+  })
+
+  // 刷新模型注册表
+  ipcMain.handle('pi:models:refresh', async () => {
+    try {
+      const models = piBridge?.refreshModels() ?? []
+      return { success: true, models }
     } catch (err) {
       return { success: false, error: String(err) }
     }

@@ -74,13 +74,14 @@ export default function App() {
       {/* 主内容区 */}
       <main className="main-content">
         {/* 侧边栏 */}
-        <aside className="sidebar">
-          {activePanel === 'explorer' && <FileExplorer />}
-          {activePanel === 'settings' && <SettingsPanel />}
-        </aside>
+        {(activePanel === 'chat' || activePanel === 'explorer') && (
+          <aside className="sidebar">
+            {activePanel === 'explorer' && <FileExplorer />}
+          </aside>
+        )}
 
-        {/* 聊天面板 */}
-        <section className="chat-area">
+        {/* 主面板 */}
+        <section className={`chat-area ${activePanel === 'settings' ? 'chat-area-settings' : ''}`}>
           {activePanel === 'chat' && (
             <ChatPanel
               messages={session.messages}
@@ -91,12 +92,11 @@ export default function App() {
               onClear={session.clearMessages}
             />
           )}
-          {(activePanel === 'explorer' || activePanel === 'settings') && (
+          {activePanel === 'settings' && <SettingsPanel />}
+          {activePanel === 'explorer' && (
             <div className="chat-area-placeholder">
-              <div className="placeholder-icon">{activePanel === 'explorer' ? '📁' : '⚙️'}</div>
-              <p className="text-secondary">
-                {activePanel === 'explorer' ? '文件浏览器已打开' : '设置面板已打开'}
-              </p>
+              <div className="placeholder-icon">📁</div>
+              <p className="text-secondary">选择左侧文件进行查看</p>
               <button className="btn btn-ghost" onClick={() => setActivePanel('chat')}>
                 返回对话
               </button>
