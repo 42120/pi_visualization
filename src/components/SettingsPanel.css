@@ -1,0 +1,131 @@
+/* ===== 设置面板 ===== */
+.settings-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+}
+
+.settings-header {
+  padding: var(--spacing-md);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.settings-title {
+  font-weight: 600;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-secondary);
+}
+
+.settings-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--spacing-md);
+}
+
+/* ===== 分区 ===== */
+.settings-section {
+  margin-bottom: var(--spacing-lg);
+}
+
+.section-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+
+.section-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: var(--spacing-md);
+}
+
+.settings-divider {
+  height: 1px;
+  background: var(--border-color);
+  margin: var(--spacing-md) 0;
+}
+
+/* ===== 模型选择 ===== */
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.model-item {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.model-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--text-accent);
+}
+
+.model-item input[type="radio"] {
+  accent-color: var(--text-accent);
+}
+
+.model-info {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.model-name {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.model-id {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.model-status {
+  font-size: 11px;
+}
+
+.model-status.switching {
+  color: var(--text-warning);
+}
+
+.model-status.done {
+  color: var(--text-success);
+}
+
+/* ===== 空状态 ===== */
+.settings-empty {
+  padding: var(--spacing-lg);
+  text-align: center;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-md);
+}
+
+/* ===== 按钮 ===== */
+.btn-block {
+  width: 100%;
+  justify-content: center;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+}
+
+/* ===== 关于 ===== */
+.about-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
