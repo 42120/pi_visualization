@@ -52,11 +52,11 @@ export default function ChatPanel({ messages, isStreaming, error, onSend, onAbor
             <div className="empty-icon">◆</div>
             <h2>Pi Desktop</h2>
             <p className="text-secondary">开始你的 AI 编程之旅</p>
-            <div className="empty-hints">
+            {/* <div className="empty-hints">
               <div className="hint">💬 输入问题，让 AI 帮你编码</div>
               <div className="hint">📁 查看文件浏览器管理项目</div>
               <div className="hint">⚙️ 在设置中切换模型</div>
-            </div>
+            </div> */}
           </div>
         )}
 

@@ -67,6 +67,9 @@ export function usePiSession() {
     setState((prev) => ({ ...prev, initializing: true, error: null }))
 
     try {
+      if (!window.piAPI) {
+        throw new Error('Preload 未加载，请重启应用')
+      }
       const result = await window.piAPI.init()
       if (!result.success) {
         throw new Error(result.error ?? '初始化失败')
