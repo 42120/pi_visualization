@@ -1,0 +1,21 @@
+name: pi-desktop-dev
+description: Development conventions and standards for the Pi Desktop project
+model: L1
+triggers:
+  - action:
+      - "add IPC handler"
+      - "create new component"
+      - "modify pi-bridge"
+      - "change build config"
+      - "update dependencies"
+      - "implement auth flow"
+      - "write ESM import"
+      - "add preload API"
+  - query:
+      - "how is pi SDK imported"
+      - "what's the IPC pattern"
+      - "architecture overview"
+      - "component structure"
+      - "which file to edit"
+      - "error handling pattern"
+      - "build and package"

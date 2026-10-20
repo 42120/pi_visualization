@@ -1,0 +1,19 @@
+name: pi-desktop-change-model
+description: Structured change management and impact analysis for Pi Desktop
+model: L1
+triggers:
+  - action:
+      - "plan change"
+      - "assess impact"
+      - "modify IPC route"
+      - "change pi-bridge"
+      - "update usePiSession"
+      - "touch both electron and src"
+      - "implement feature spanning layers"
+  - query:
+      - "what layers are affected"
+      - "change checklist"
+      - "impact analysis"
+      - "risk assessment"
+      - "how to plan this change"
+      - "cross-module change"

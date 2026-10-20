@@ -1,0 +1,22 @@
+{
+  "name": "pi-webui-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*"],
+  "engines": { "node": ">=22.19.0" },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p packages/sdk/tsconfig.json --noEmit && tsc -p packages/app/tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "check:packages": "node scripts/check-packages.mjs",
+    "start": "node packages/app/dist/cli.js"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.4",
+    "@types/ws": "8.18.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

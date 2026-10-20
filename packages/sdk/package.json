@@ -1,0 +1,24 @@
+{
+  "name": "@pi-webui/sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "sideEffects": false,
+  "description": "Typed browser and Node client for Pi WebUI hosts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "import": "./dist/protocol.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}

@@ -1,0 +1,119 @@
+import {createServer as createHttpServer,type IncomingMessage,type ServerResponse} from 'node:http';
+import {createServer as createHttpsServer} from 'node:https';
+import {readFileSync,existsSync,createReadStream} from 'node:fs';
+import {realpath} from 'node:fs/promises';
+import {homedir,hostname} from 'node:os';
+import {resolve,join,dirname,extname,basename} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {WebSocketServer,WebSocket} from 'ws';
+import {VERSION} from '@earendil-works/pi-coding-agent';
+import type {Scope,Receipt,HostEvent,OpenSessionInput} from '@pi-webui/sdk/protocol';
+import {Catalog,inside} from '../catalog/index.js';
+import {RuntimeManager} from '../runtime/manager.js';
+import {Auth} from './auth.js';
+import {ApiError,assert,errorMessage} from './errors.js';
+
+export interface StartServerOptions { cwd?:string; agentDir?:string; stateDir?:string; roots?:string[]; sessionDir?:string; historyLocations?:string[]; extensions?:string[]; host?:string; port?:number; token?:string; allowedOrigins?:string[]; tls?:{cert:string;key:string}; allowInsecure?:boolean; publicDir?:string }
+export async function startServer(options:StartServerOptions={}){
+  const cwd=await realpath(resolve(options.cwd??process.cwd()));
+  const agentDir=resolve(options.agentDir??process.env.PI_CODING_AGENT_DIR??join(homedir(),'.pi','agent'));
+  const stateDir=resolve(options.stateDir??join(process.env.XDG_STATE_HOME??join(homedir(),'.local','state'),'pi-webui'));
+  const roots=await Promise.all((options.roots??[homedir(),dirname(cwd)]).map(p=>realpath(resolve(p))));
+  const host=options.host??'127.0.0.1';
+  const loopback=['127.0.0.1','::1','localhost'].includes(host);
+  assert(loopback||options.tls||options.allowInsecure,'TLS_REQUIRED','Remote binding requires TLS, or explicit --allow-insecure for a private encrypted network.');
+  const auth=new Auth(stateDir,options.token);
+  const catalog=new Catalog(agentDir,[...new Set(roots)],cwd,stateDir,options.sessionDir,options.historyLocations);
+  await catalog.open(cwd);
+  const runtimes=new RuntimeManager(catalog,options.extensions?.map(p=>resolve(p))??[]);
+  const publicDir=resolve(options.publicDir??fileURLToPath(new URL('../public/',import.meta.url)));
+  const journals=new Map<string,{signature:string;promise:Promise<Receipt>}>();
+  const ws=new WebSocketServer({noServer:true,maxPayload:1024*1024});
+  const wsDevices=new Map<WebSocket,string>();
+  function originAllowed(req:IncomingMessage){if(!req.headers.origin)return true;return req.headers.origin===(options.tls?'https:':'http:')+'//'+req.headers.host||(options.allowedOrigins??[]).includes(req.headers.origin);}
+  function json(res:ServerResponse,status:number,value:unknown){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(value));}
+  async function body(req:IncomingMessage){let size=0;const buffers:Buffer[]=[];for await(const chunk of req){size+=chunk.length;assert(size<=16*1024*1024,'BODY_TOO_LARGE','Request exceeds 16 MB.',413);buffers.push(chunk);}try{return JSON.parse(Buffer.concat(buffers).toString('utf8')||'{}') as Record<string,unknown>;}catch{throw new ApiError('INVALID_JSON','Request body must be valid JSON.');}}
+  const string=(value:unknown,name:string)=>{assert(typeof value==='string'&&value.length<200000,'INVALID_ARGUMENT','Invalid '+name);return value;};
+  async function handler(req:IncomingMessage,res:ServerResponse){
+    res.setHeader('x-content-type-options','nosniff');res.setHeader('referrer-policy','no-referrer');res.setHeader('x-frame-options','DENY');
+    try{
+      const url=new URL(req.url??'/','http://localhost');const path=url.pathname;const method=req.method??'GET';
+      if(path==='/health'){json(res,200,{status:'ok',version:'0.1.0'});return;}
+      if(path.startsWith('/api/')){
+        assert(originAllowed(req),'ORIGIN_DENIED','Origin is not authorized.',403);
+        if(req.headers.origin&&(options.allowedOrigins??[]).includes(req.headers.origin)){res.setHeader('access-control-allow-origin',req.headers.origin);res.setHeader('access-control-allow-credentials','true');res.setHeader('vary','Origin');}
+        if(method==='OPTIONS'){res.setHeader('access-control-allow-methods','GET, POST, DELETE, OPTIONS');res.setHeader('access-control-allow-headers','authorization, content-type');res.writeHead(204);res.end();return;}
+        if(path==='/api/v1/connect'&&method==='POST'){
+          const input=await body(req);const connected=auth.connect(string(input.credential,'connection key'),String(input.name??'Browser'),req.socket.remoteAddress??'unknown');
+          res.setHeader('set-cookie','pi_webui='+connected.token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=15552000'+(options.tls?'; Secure':''));json(res,200,connected);return;
+        }
+        const device=auth.authenticate(req);auth.require(device,'read');
+        const parts=path.slice('/api/v1/'.length).split('/');
+        if(parts[0]==='logout'&&method==='POST'){auth.revoke(device.id);for(const[s,id]of wsDevices)if(id===device.id)s.close(4001,'Device disconnected');res.setHeader('set-cookie','pi_webui=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');json(res,200,{});return;}
+        if(parts[0]==='host'&&method==='GET'){json(res,200,{protocolVersion:1,hostId:auth.hostId,name:hostname(),version:'0.1.0',piVersion:VERSION,initialCwd:cwd,agentDir,roots:catalog.roots,device,runtimes:runtimes.summaries(),historyLocations:[join(agentDir,'sessions'),...(options.historyLocations??[]),...(options.sessionDir?[options.sessionDir]:[])]});return;}
+        if(parts[0]==='preferences'){if(method==='POST'){auth.require(device,'operate');const input=await body(req);assert(input.settings&&typeof input.settings==='object'&&!Array.isArray(input.settings),'INVALID_ARGUMENT','Settings must be an object');catalog.savePreferences(input.settings as Record<string,unknown>);}json(res,200,{...catalog.preferences(),recent:await catalog.recent()});return;}
+        if(parts[0]==='directories'&&method==='GET'){json(res,200,await catalog.browse(url.searchParams.get('path')??undefined));return;}
+        if(parts[0]==='workspaces'){if(method==='POST'){const input=await body(req);json(res,200,await catalog.open(string(input.path,'directory')));}else json(res,200,await catalog.recent());return;}
+        if(parts[0]==='sessions'&&method==='GET'){
+          if(parts[1])json(res,200,await catalog.preview(parts[1]));
+          else{const list=await catalog.list(url.searchParams.get('workspaceId')||undefined,url.searchParams.get('q')??'');json(res,200,list.map(s=>({...s,runtimeId:runtimes.summaries().find(r=>r.sessionRef===s.ref)?.id})));}return;
+        }
+        if(parts[0]==='runtimes'){
+          if(method==='POST'&&!parts[1]){auth.require(device,'operate');const input=await body(req);assert(input.trust===undefined||typeof input.trust==='boolean','INVALID_ARGUMENT','Trust must be a boolean');json(res,202,await runtimes.open(input as OpenSessionInput));return;}
+          const runtime=runtimes.get(parts[1]);
+          if(parts.length===2){
+            if(method==='DELETE'){auth.require(device,'operate');await runtimes.release(parts[1]);json(res,200,{});}else json(res,200,runtime.snapshot);return;
+          }
+          if(parts[2]==='auth'){auth.require(device,'admin');json(res,200,await runtime.call('auth'));return;}
+          if(parts[2]==='interactions'&&method==='POST'){auth.require(device,'approve');const input=await body(req);assert(input.value===undefined||typeof input.value==='string'||typeof input.value==='boolean','INVALID_ARGUMENT','Invalid response');json(res,200,await runtime.call('respond',{id:parts[3],value:input.value}));return;}
+          if(parts[2]==='commands'){
+            auth.require(device,'operate');
+            if(method==='GET'){const key=device.id+':'+parts[1]+':'+parts[3];const record=journals.get(key);assert(record,'COMMAND_NOT_FOUND','Unknown command outcome.',404);json(res,200,await record.promise);return;}
+            const input=await body(req);const action=string(input.action,'operation');const requestId=string(input.requestId,'request ID');
+            assert(['prompt','abort','model','thinking','name','compact','tree','fork','reload','apiKey','login','logout','regenerate','edit'].includes(action),'UNKNOWN_OPERATION','Unsupported operation');
+            if(['apiKey','login','logout'].includes(action))auth.require(device,'admin');
+            assert(input.args&&typeof input.args==='object'&&!Array.isArray(input.args),'INVALID_ARGUMENT','Arguments must be an object');
+            const args=input.args as Record<string,unknown>;if(action==='prompt'){assert(typeof args.text==='string'&&args.text.length<=200000,'INVALID_ARGUMENT','Message is too long or missing.');assert(args.behavior===undefined||args.behavior==='steer'||args.behavior==='followUp','INVALID_ARGUMENT','Choose steer or followUp while a task is running.');if(args.images){assert(Array.isArray(args.images)&&args.images.length<=8,'INVALID_ARGUMENT','Up to eight images are allowed.');for(const image of args.images as Record<string,unknown>[]){assert(image.type==='image'&&typeof image.data==='string'&&image.data.length<=12*1024*1024&&['image/png','image/jpeg','image/webp','image/gif'].includes(String(image.mimeType)),'INVALID_ARGUMENT','Invalid image attachment.');}}}
+            const key=device.id+':'+parts[1]+':'+requestId;const signature=JSON.stringify({action,args});const existing=journals.get(key);
+            if(existing){assert(existing.signature===signature,'REQUEST_ID_CONFLICT','This request ID was used for a different operation.',409);json(res,200,await existing.promise);return;}
+            if(journals.size>1000)journals.delete(journals.keys().next().value!);
+            const promise=runtime.call(action,args).then(data=>({requestId,status:'accepted' as const,data}));journals.set(key,{signature,promise});json(res,202,await promise);return;
+          }
+        }
+        if(parts[0]==='devices'){
+          auth.require(device,'admin');
+          if(parts[1]==='pairing'&&method==='POST'){const input=await body(req);assert(Array.isArray(input.scopes),'INVALID_SCOPE','Select device permissions.');json(res,200,auth.issue(input.scopes as Scope[],String(input.name??'')));return;}
+          if(method==='DELETE'){auth.revoke(parts[1]);for(const[s,id]of wsDevices)if(id===parts[1])s.close(4001,'Device revoked');json(res,200,{});return;}
+          json(res,200,auth.list());return;
+        }
+        if(parts[0]==='events'&&parts[1]==='ticket'&&method==='POST'){json(res,200,{ticket:auth.ticket(device)});return;}
+        if(parts[0]==='files'&&method==='GET'){json(res,200,await catalog.files(url.searchParams.get('workspaceId')??'',url.searchParams.get('path')??''));return;}
+        if(parts[0]==='file'&&method==='GET'){json(res,200,await catalog.readFile(url.searchParams.get('workspaceId')??'',url.searchParams.get('path')??''));return;}
+        if(parts[0]==='download'&&method==='GET'){const{full}=await catalog.filePath(url.searchParams.get('workspaceId')??'',url.searchParams.get('path')??'');assert(!inside(stateDir,full),'PRIVATE_PATH','Application private state is not a downloadable artifact.',403);res.writeHead(200,{'content-type':'application/octet-stream','content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(basename(full)),'content-security-policy':"sandbox; default-src 'none'",'cache-control':'no-store'});createReadStream(full).on('error',()=>res.destroy()).pipe(res);return;}
+        throw new ApiError('NOT_FOUND','API route not found.',404);
+      }
+      assert(method==='GET'||method==='HEAD','METHOD_NOT_ALLOWED','Method not allowed.',405);
+      const requested=resolve(publicDir,'.'+decodeURIComponent(path));assert(inside(publicDir,requested),'INVALID_PATH','Invalid asset path.');
+      let file=existsSync(requested)&&extname(requested)?requested:join(publicDir,'index.html');
+      assert(existsSync(file),'UI_NOT_BUILT','Build the WebUI before starting the installed application.',503);
+      const mime:Record<string,string>={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.woff2':'font/woff2'};
+      res.writeHead(200,{'content-type':mime[extname(file)]??'application/octet-stream','cache-control':file.endsWith('index.html')||file.endsWith('sw.js')?'no-cache':'public, max-age=3600','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self'; object-src 'none'; frame-ancestors 'none'"});
+      if(method==='HEAD')res.end();else createReadStream(file).on('error',()=>res.destroy()).pipe(res);
+    }catch(error){const e=error instanceof ApiError?error:new ApiError('INTERNAL_ERROR',errorMessage(error),500);if(!res.headersSent)json(res,e.status,{error:{code:e.code,message:e.message,details:e.details}});else res.destroy();}
+  }
+  const server=options.tls?createHttpsServer({cert:readFileSync(options.tls.cert),key:readFileSync(options.tls.key)},(req,res)=>{void handler(req,res);}):createHttpServer((req,res)=>{void handler(req,res);});
+  server.on('upgrade',(req,socket,head)=>{
+    try{assert(originAllowed(req),'ORIGIN_DENIED','Origin denied',403);const url=new URL(req.url??'/','http://localhost');assert(url.pathname==='/api/v1/events','NOT_FOUND','Not found',404);const device=auth.consume(url.searchParams.get('ticket')??'');const runtime=runtimes.get(url.searchParams.get('runtimeId')??'');auth.require(device,'read');
+      ws.handleUpgrade(req,socket,head,client=>{
+        wsDevices.set(client,device.id);
+        const deliver=(event:HostEvent)=>{if(!auth.exists(device.id)){client.close(4001,'Device revoked');return;}if(client.bufferedAmount>4*1024*1024){client.close(1013,'Resync required');return;}if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify(event));};
+        runtime.on('event',deliver);deliver(runtime.initial());
+        client.on('close',()=>{runtime.off('event',deliver);wsDevices.delete(client);});
+      });
+    }catch{socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');socket.destroy();}
+  });
+  await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(options.port??4317,host,()=>{server.off('error',reject);resolve();});});
+  const address=server.address();assert(address&&typeof address==='object','LISTEN_FAILED','Could not determine listening address.',500);
+  const url=(options.tls?'https:':'http:')+'//'+(host.includes(':')?'['+host+']':host)+':'+address.port;
+  return{url,port:address.port,auth,catalog,runtimes,server,async close(){await runtimes.close();for(const client of ws.clients)client.terminate();ws.close();server.closeIdleConnections();await new Promise<void>(resolve=>{server.close(()=>resolve());setTimeout(()=>{server.closeAllConnections();resolve();},2000).unref();});}};
+}

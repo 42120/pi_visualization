@@ -1,0 +1,464 @@
+/* ===== 全宽设置面板 ===== */
+.settings-panel-full {
+  height: 100%;
+  display: flex;
+  font-size: 13px;
+}
+
+/* ===== 左侧：供应商导航列表 ===== */
+.settings-sidebar {
+  width: 260px;
+  flex-shrink: 0;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings-sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--spacing-md);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.settings-sidebar-title {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.settings-search {
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.settings-search-input {
+  width: 100%;
+  padding: 5px 10px;
+  font-size: 12px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.settings-search-input:focus {
+  border-color: var(--text-accent);
+}
+
+.settings-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+/* 供应商导航列表 */
+.provider-nav-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--spacing-xs) 0;
+}
+
+.provider-nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  width: 100%;
+  padding: 8px var(--spacing-md);
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.1s;
+  position: relative;
+}
+
+.provider-nav-item:hover {
+  background: var(--bg-hover);
+}
+
+.provider-nav-item.active {
+  background: var(--bg-active);
+  color: var(--text-accent);
+}
+
+.provider-nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  background: var(--text-accent);
+  border-radius: 1px;
+}
+
+.auth-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.auth-dot.configured {
+  background: var(--text-success);
+}
+
+.provider-nav-info {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.provider-nav-name {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-nav-id {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auth-check {
+  font-size: 10px;
+  color: var(--text-success);
+  flex-shrink: 0;
+}
+
+/* ===== 右侧：详情面板 ===== */
+.settings-main {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--spacing-xl);
+  display: flex;
+  flex-direction: column;
+}
+
+/* 欢迎引导页 */
+.settings-welcome {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-md);
+  text-align: center;
+}
+
+.settings-welcome-icon {
+  font-size: 48px;
+  opacity: 0.4;
+}
+
+.settings-stats {
+  display: flex;
+  gap: var(--spacing-lg);
+  margin-top: var(--spacing-lg);
+}
+
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--spacing-lg) var(--spacing-xl);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  min-width: 100px;
+}
+
+.stat-number {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--text-accent);
+}
+
+.stat-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+/* ===== 详情内容区 ===== */
+.settings-detail {
+  max-width: 680px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xl);
+}
+
+/* ===== 详情分区 ===== */
+.detail-section {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-lg);
+}
+
+.detail-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0 0 var(--spacing-md);
+  display: flex;
+  align-items: center;
+}
+
+/* 供应商详情头部 */
+.detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.detail-header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+}
+
+.detail-header-right {
+  flex-shrink: 0;
+}
+
+.auth-indicator-large {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.auth-indicator-large.configured {
+  background: var(--text-success);
+  box-shadow: 0 0 6px rgba(63, 185, 80, 0.4);
+}
+
+.detail-provider-name {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--text-primary);
+}
+
+/* 状态标签 */
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.status-chip.configured {
+  background: rgba(63, 185, 80, 0.15);
+  color: var(--text-success);
+}
+
+.status-chip.unconfigured {
+  background: var(--bg-tertiary);
+  color: var(--text-muted);
+}
+
+/* ===== 认证已配置信息 ===== */
+.auth-configured-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.auth-info-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+}
+
+.auth-info-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  width: 40px;
+}
+
+.auth-info-value {
+  font-size: 13px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.auth-actions {
+  display: flex;
+  gap: var(--spacing-sm);
+}
+
+/* ===== 未配置认证 ===== */
+.auth-not-configured {
+  display: flex;
+  flex-direction: column;
+}
+
+.api-key-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.form-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.api-key-input-row {
+  display: flex;
+  gap: var(--spacing-sm);
+  align-items: center;
+}
+
+.api-key-input-large {
+  flex: 1;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-family: var(--font-mono);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.api-key-input-large:focus {
+  border-color: var(--text-accent);
+}
+
+.api-key-input-large::placeholder {
+  color: var(--text-muted);
+}
+
+/* OAuth 区域 */
+.oauth-section {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+  margin-top: var(--spacing-md);
+  padding-top: var(--spacing-md);
+  border-top: 1px solid var(--border-color);
+}
+
+.form-divider-text {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* ===== 模型表格 ===== */
+.model-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.model-table-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: 10px var(--spacing-md);
+  border-bottom: 1px solid var(--border-color);
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.model-table-row:last-child {
+  border-bottom: none;
+}
+
+.model-table-row:hover {
+  background: var(--bg-hover);
+}
+
+.model-table-row.selected {
+  background: var(--bg-active);
+}
+
+.model-table-row.disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.model-table-row.disabled:hover {
+  background: transparent;
+}
+
+.model-table-row input[type="radio"] {
+  accent-color: var(--text-accent);
+  flex-shrink: 0;
+}
+
+.model-table-info {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 2px;
+}
+
+.model-table-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.model-table-provider {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.model-table-status {
+  flex-shrink: 0;
+  min-width: 60px;
+  text-align: right;
+}
+
+/* ===== 公共按钮（复用 App.css 里的 btn 变量） ===== */
+.btn-sm {
+  font-size: 12px;
+  padding: 4px 12px;
+  height: 30px;
+}
+
+.btn-remove {
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.btn-remove:hover {
+  color: var(--text-error);
+  border-color: var(--text-error);
+}
+
+.btn-oauth {
+  color: var(--text-accent);
+  border-color: var(--text-accent);
+}
+
+.btn-oauth:hover {
+  background: rgba(88, 166, 255, 0.12);
+}

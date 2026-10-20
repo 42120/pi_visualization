@@ -1,0 +1,20 @@
+name: pi-desktop-workflow
+description: Common development, build, IPC, and packaging workflows for Pi Desktop
+model: L1
+triggers:
+  - action:
+      - "run dev server"
+      - "build project"
+      - "package installer"
+      - "add IPC route"
+      - "create component"
+      - "fix build error"
+      - "debug HMR issue"
+  - query:
+      - "how to develop"
+      - "how to build"
+      - "how to add IPC"
+      - "how to package"
+      - "workflow for adding"
+      - "build error"
+      - "component pattern"
