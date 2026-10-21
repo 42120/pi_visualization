@@ -13,6 +13,7 @@ export class Auth {
   private attempts=new Map<string,{count:number; reset:number}>();
   tickets=new Map<string,{deviceId:string; expiresAt:number}>();
   constructor(directory:string,token?:string) { this.store=new Store(directory,'devices.json',{hostId:randomUUID(),bootstrap:randomBytes(32).toString('base64url'),devices:[]}); this.hostId=this.store.value.hostId; this.bootstrap=token??this.store.value.bootstrap; this.store.save(); }
+  get cookieName(){return 'pi_webui_'+this.hostId.replace(/-/g,'');}
   connect(credential:string,name:string,ip:string) {
     const attempt=this.attempts.get(ip); const now=Date.now();
     if(attempt && attempt.reset>now && attempt.count>=10)throw new ApiError('RATE_LIMITED','Too many pairing attempts. Try again in one minute.',429);
@@ -26,7 +27,9 @@ export class Auth {
   }
   authenticate(req:IncomingMessage): Device {
     const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
-    const cookie=req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith('pi_webui='))?.slice(9);
+    const cookies=req.headers.cookie?.split(';').map(s=>s.trim())??[];
+    const prefix=this.cookieName+'=';
+    const cookie=cookies.find(s=>s.startsWith(prefix))?.slice(prefix.length)??cookies.find(s=>s.startsWith('pi_webui='))?.slice(9);
     const key=bearer??cookie;
     const device=key?this.store.value.devices.find(d=>same(d.hash,hash(key))):undefined;
     assert(device,'UNAUTHORIZED','Connect this device to continue.',401); device.lastSeen=Date.now(); return this.public(device);

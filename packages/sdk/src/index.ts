@@ -1,5 +1,5 @@
 export * from './protocol.js';
-import type { HostInfo, Workspace, Directory, SessionInfo, SessionPreview, RuntimeSnapshot, HostEvent, OpenSessionInput, SubmitInput, Receipt, Device, Scope, FilePage, FileContent, AuthProvider } from './protocol.js';
+import type { HostInfo, Workspace, Directory, SessionInfo, SessionPreview, RuntimeSnapshot, HostEvent, OpenSessionInput, SubmitInput, Receipt, Device, Scope, FilePage, FileContent, AuthProvider, ResourceCatalog, ResourceDocument, ResourceVersion, ConfigurationInfo } from './protocol.js';
 
 export class WorkbenchError extends Error {
   constructor(public code: string, message: string, public details?: unknown) { super(message); this.name = 'WorkbenchError'; }
@@ -23,6 +23,7 @@ export class WorkbenchClient {
   host = { describe: () => this.request<HostInfo>('/host'), preferences: () => this.request<{recent: Workspace[]; settings: Record<string, unknown>}>('/preferences'), savePreferences: (settings: Record<string, unknown>) => this.request('/preferences', { settings }) };
   workspaces = { browse: (path?: string) => this.request<Directory>('/directories' + (path ? '?path=' + encodeURIComponent(path) : '')), open: (path: string) => this.request<Workspace>('/workspaces', {path}), recent: () => this.request<Workspace[]>('/workspaces') };
   sessions = {
+    rename: (ref: string, name: string, modified?: string) => this.request<SessionInfo>('/sessions/' + encodeURIComponent(ref), {name, modified}),
     list: (workspaceId?: string, query = '') => this.request<SessionInfo[]>('/sessions?workspaceId=' + encodeURIComponent(workspaceId ?? '') + '&q=' + encodeURIComponent(query)),
     preview: (ref: string) => this.request<SessionPreview>('/sessions/' + encodeURIComponent(ref)),
     open: (input: OpenSessionInput) => this.request<RuntimeSnapshot>('/runtimes', input),
@@ -34,6 +35,20 @@ export class WorkbenchClient {
   interactions = { respond: (runtimeId: string, id: string, value?: string | boolean) => this.request('/runtimes/' + runtimeId + '/interactions/' + id, {value}) };
   devices = { list: () => this.request<Device[]>('/devices'), pair: (scopes: Scope[], name?: string) => this.request<{code: string; expiresAt: number}>('/devices/pairing', {scopes, name}), revoke: (id: string) => this.request('/devices/' + id, undefined, 'DELETE') };
   files = { list: (workspaceId: string, path = '') => this.request<FilePage>('/files?workspaceId=' + workspaceId + '&path=' + encodeURIComponent(path)), read: (workspaceId: string, path: string) => this.request<FileContent>('/file?workspaceId=' + workspaceId + '&path=' + encodeURIComponent(path)) };
+  resources = {
+    list: (workspaceId: string, runtimeId?: string) => this.request<ResourceCatalog>('/resources?workspaceId=' + encodeURIComponent(workspaceId) + (runtimeId ? '&runtimeId=' + encodeURIComponent(runtimeId) : '')),
+    read: (workspaceId: string, id: string) => this.request<ResourceDocument>('/resources/' + encodeURIComponent(id) + '?workspaceId=' + encodeURIComponent(workspaceId)),
+    save: (workspaceId: string, id: string, content: string, revision: string) => this.request<ResourceDocument>('/resources/' + encodeURIComponent(id), {workspaceId, content, revision}),
+    createSkill: (workspaceId: string, sourceId: string, name: string) => this.request<ResourceDocument>('/resources/skills', {workspaceId, sourceId, name}),
+    setEnabled: (workspaceId: string, id: string, enabled: boolean) => this.request<ResourceCatalog>('/resources/' + encodeURIComponent(id) + '/enabled', {workspaceId, enabled}),
+    versions: (workspaceId: string, id: string) => this.request<ResourceVersion[]>('/resources/' + encodeURIComponent(id) + '/versions?workspaceId=' + encodeURIComponent(workspaceId)),
+    restore: (workspaceId: string, id: string, versionId: string, revision: string) => this.request<ResourceDocument>('/resources/' + encodeURIComponent(id) + '/restore', {workspaceId, versionId, revision}),
+  };
+  configuration = {
+    describe: (workspaceId: string) => this.request<ConfigurationInfo>('/configuration?workspaceId=' + encodeURIComponent(workspaceId)),
+    saveDefaults: (workspaceId: string, defaults: {model?: string; thinking?: string}) => this.request<ConfigurationInfo>('/configuration', {workspaceId, ...defaults}),
+    setKey: (workspaceId: string, provider: string, key: string) => this.request<ConfigurationInfo>('/configuration/key', {workspaceId, provider, key}),
+  };
   auth = { list: (id: string) => this.request<AuthProvider[]>('/runtimes/' + id + '/auth'), setKey: (id: string, provider: string, key: string) => this.sessions.command(id, 'apiKey', {provider, key}), login: (id: string, provider: string) => this.sessions.command(id, 'login', {provider}), logout: (id: string, provider: string) => this.sessions.command(id, 'logout', {provider}) };
   subscribe(runtimeId: string, listener: (event: HostEvent) => void, onConnection?: (connected: boolean) => void) {
     let stopped = false; let socket: WebSocket | undefined; let timer: ReturnType<typeof setTimeout>; let cursor = ''; let attempts = 0;

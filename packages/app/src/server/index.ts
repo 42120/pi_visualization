@@ -10,10 +10,12 @@ import {VERSION} from '@earendil-works/pi-coding-agent';
 import type {Scope,Receipt,HostEvent,OpenSessionInput} from '@pi-webui/sdk/protocol';
 import {Catalog,inside} from '../catalog/index.js';
 import {RuntimeManager} from '../runtime/manager.js';
+import {Resources} from '../resources/index.js';
+import {Configuration} from '../configuration/index.js';
 import {Auth} from './auth.js';
 import {ApiError,assert,errorMessage} from './errors.js';
 
-export interface StartServerOptions { cwd?:string; agentDir?:string; stateDir?:string; roots?:string[]; sessionDir?:string; historyLocations?:string[]; extensions?:string[]; host?:string; port?:number; token?:string; allowedOrigins?:string[]; tls?:{cert:string;key:string}; allowInsecure?:boolean; publicDir?:string }
+export interface StartServerOptions { cwd?:string; agentDir?:string; stateDir?:string; roots?:string[]; sessionDir?:string; historyLocations?:string[]; extensions?:string[]; userResourceDirs?:string[]; host?:string; port?:number; token?:string; allowedOrigins?:string[]; tls?:{cert:string;key:string}; allowInsecure?:boolean; publicDir?:string }
 export async function startServer(options:StartServerOptions={}){
   const cwd=await realpath(resolve(options.cwd??process.cwd()));
   const agentDir=resolve(options.agentDir??process.env.PI_CODING_AGENT_DIR??join(homedir(),'.pi','agent'));
@@ -25,7 +27,9 @@ export async function startServer(options:StartServerOptions={}){
   const auth=new Auth(stateDir,options.token);
   const catalog=new Catalog(agentDir,[...new Set(roots)],cwd,stateDir,options.sessionDir,options.historyLocations);
   await catalog.open(cwd);
-  const runtimes=new RuntimeManager(catalog,options.extensions?.map(p=>resolve(p))??[]);
+  const resources=new Resources(catalog,options.userResourceDirs);
+  const configuration=new Configuration(catalog);
+  const runtimes=new RuntimeManager(catalog,options.extensions?.map(p=>resolve(p))??[],resources.userDirs);
   const publicDir=resolve(options.publicDir??fileURLToPath(new URL('../public/',import.meta.url)));
   const journals=new Map<string,{signature:string;promise:Promise<Receipt>}>();
   const ws=new WebSocketServer({noServer:true,maxPayload:1024*1024});
@@ -45,21 +49,58 @@ export async function startServer(options:StartServerOptions={}){
         if(method==='OPTIONS'){res.setHeader('access-control-allow-methods','GET, POST, DELETE, OPTIONS');res.setHeader('access-control-allow-headers','authorization, content-type');res.writeHead(204);res.end();return;}
         if(path==='/api/v1/connect'&&method==='POST'){
           const input=await body(req);const connected=auth.connect(string(input.credential,'connection key'),String(input.name??'Browser'),req.socket.remoteAddress??'unknown');
-          res.setHeader('set-cookie','pi_webui='+connected.token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=15552000'+(options.tls?'; Secure':''));json(res,200,connected);return;
+          res.setHeader('set-cookie',auth.cookieName+'='+connected.token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=15552000'+(options.tls?'; Secure':''));json(res,200,connected);return;
         }
         const device=auth.authenticate(req);auth.require(device,'read');
         const parts=path.slice('/api/v1/'.length).split('/');
-        if(parts[0]==='logout'&&method==='POST'){auth.revoke(device.id);for(const[s,id]of wsDevices)if(id===device.id)s.close(4001,'Device disconnected');res.setHeader('set-cookie','pi_webui=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');json(res,200,{});return;}
+        if(parts[0]==='logout'&&method==='POST'){auth.revoke(device.id);for(const[s,id]of wsDevices)if(id===device.id)s.close(4001,'Device disconnected');res.setHeader('set-cookie',auth.cookieName+'=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');json(res,200,{});return;}
         if(parts[0]==='host'&&method==='GET'){json(res,200,{protocolVersion:1,hostId:auth.hostId,name:hostname(),version:'0.1.0',piVersion:VERSION,initialCwd:cwd,agentDir,roots:catalog.roots,device,runtimes:runtimes.summaries(),historyLocations:[join(agentDir,'sessions'),...(options.historyLocations??[]),...(options.sessionDir?[options.sessionDir]:[])]});return;}
         if(parts[0]==='preferences'){if(method==='POST'){auth.require(device,'operate');const input=await body(req);assert(input.settings&&typeof input.settings==='object'&&!Array.isArray(input.settings),'INVALID_ARGUMENT','Settings must be an object');catalog.savePreferences(input.settings as Record<string,unknown>);}json(res,200,{...catalog.preferences(),recent:await catalog.recent()});return;}
         if(parts[0]==='directories'&&method==='GET'){json(res,200,await catalog.browse(url.searchParams.get('path')??undefined));return;}
         if(parts[0]==='workspaces'){if(method==='POST'){const input=await body(req);json(res,200,await catalog.open(string(input.path,'directory')));}else json(res,200,await catalog.recent());return;}
+        if(parts[0]==='configuration'){
+          const input=method==='POST'?await body(req):{};
+          const workspaceId=string(input.workspaceId??url.searchParams.get('workspaceId'),'workspace');
+          if(method==='GET'){json(res,200,await configuration.inspect(workspaceId));return;}
+          if(method==='POST'){
+            auth.require(device,'admin');
+            if(parts[1]==='key'){json(res,200,await configuration.setKey(workspaceId,string(input.provider,'provider'),string(input.key,'key')));return;}
+            assert(input.model===undefined||typeof input.model==='string','INVALID_MODEL','Model must be a string.');assert(input.thinking===undefined||typeof input.thinking==='string','INVALID_THINKING','Thinking must be a string.');
+            json(res,200,await configuration.save(workspaceId,input as {model?:string;thinking?:string}));return;
+          }
+        }
+        if(parts[0]==='sessions'&&method==='POST'&&parts[1]){
+          auth.require(device,'operate');const input=await body(req);const name=string(input.name,'session name');
+          assert(name.trim().length>0&&name.length<=200&&!/[\x00-\x1f]/.test(name),'INVALID_NAME','Enter a session name under 200 characters.');
+          const active=[...runtimes.runtimes.values()].find(runtime=>runtime.snapshot.sessionRef===parts[1]);
+          if(active){await active.call('name',{name});json(res,200,(await catalog.preview(parts[1])).session);}
+          else json(res,200,await catalog.rename(parts[1],name,input.modified===undefined?undefined:string(input.modified,'modified time')));return;
+        }
         if(parts[0]==='sessions'&&method==='GET'){
           if(parts[1])json(res,200,await catalog.preview(parts[1]));
           else{const list=await catalog.list(url.searchParams.get('workspaceId')||undefined,url.searchParams.get('q')??'');json(res,200,list.map(s=>({...s,runtimeId:runtimes.summaries().find(r=>r.sessionRef===s.ref)?.id})));}return;
         }
+        if(parts[0]==='resources'){
+          auth.require(device,'admin');
+          const input=method==='POST'?await body(req):{};
+          const workspaceId=string(input.workspaceId??url.searchParams.get('workspaceId'),'workspace');
+          if(method==='GET'&&!parts[1]){
+            const runtimeId=url.searchParams.get('runtimeId')??undefined;
+            const runtime=runtimeId?runtimes.get(runtimeId):undefined;
+            assert(!runtime||runtime.snapshot.cwd===catalog.getWorkspace(workspaceId).cwd,'RESOURCE_WORKSPACE_MISMATCH','Session belongs to another workspace.',409);
+            if(!runtime)resources.clearLoaded(workspaceId);
+            json(res,200,await resources.list(workspaceId,runtime?.snapshot.resources,runtimeId));return;
+          }
+          if(method==='POST'&&parts[1]==='skills'&&parts.length===2){json(res,201,await resources.createSkill(workspaceId,string(input.sourceId,'source'),string(input.name,'skill name')));return;}
+          if(method==='GET'&&parts.length===2){json(res,200,await resources.read(workspaceId,parts[1]));return;}
+          if(method==='GET'&&parts[2]==='versions'){json(res,200,await resources.versions(workspaceId,parts[1]));return;}
+          if(method==='POST'&&parts.length===2){assert(typeof input.content==='string','INVALID_RESOURCE','Content must be Markdown text.');json(res,200,await resources.save(workspaceId,parts[1],input.content,string(input.revision,'revision')));return;}
+          if(method==='POST'&&parts[2]==='enabled'){assert(typeof input.enabled==='boolean','INVALID_ARGUMENT','Enabled must be a boolean.');json(res,200,await resources.setEnabled(workspaceId,parts[1],input.enabled));return;}
+          if(method==='POST'&&parts[2]==='restore'){json(res,200,await resources.restore(workspaceId,parts[1],string(input.versionId,'version'),string(input.revision,'revision')));return;}
+          throw new ApiError('NOT_FOUND','Resource route not found.',404);
+        }
         if(parts[0]==='runtimes'){
-          if(method==='POST'&&!parts[1]){auth.require(device,'operate');const input=await body(req);assert(input.trust===undefined||typeof input.trust==='boolean','INVALID_ARGUMENT','Trust must be a boolean');json(res,202,await runtimes.open(input as OpenSessionInput));return;}
+          if(method==='POST'&&!parts[1]){auth.require(device,'operate');const input=await body(req);assert(input.trust===undefined||typeof input.trust==='boolean','INVALID_ARGUMENT','Trust must be a boolean');assert(input.model===undefined||typeof input.model==='string'&&input.model.length<2048,'INVALID_MODEL','Invalid model selection.');assert(input.thinking===undefined||['off','minimal','low','medium','high','xhigh','max'].includes(String(input.thinking)),'INVALID_THINKING','Invalid thinking selection.');json(res,202,await runtimes.open(input as OpenSessionInput));return;}
           const runtime=runtimes.get(parts[1]);
           if(parts.length===2){
             if(method==='DELETE'){auth.require(device,'operate');await runtimes.release(parts[1]);json(res,200,{});}else json(res,200,runtime.snapshot);return;
@@ -115,5 +156,5 @@ export async function startServer(options:StartServerOptions={}){
   await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(options.port??4317,host,()=>{server.off('error',reject);resolve();});});
   const address=server.address();assert(address&&typeof address==='object','LISTEN_FAILED','Could not determine listening address.',500);
   const url=(options.tls?'https:':'http:')+'//'+(host.includes(':')?'['+host+']':host)+':'+address.port;
-  return{url,port:address.port,auth,catalog,runtimes,server,async close(){await runtimes.close();for(const client of ws.clients)client.terminate();ws.close();server.closeIdleConnections();await new Promise<void>(resolve=>{server.close(()=>resolve());setTimeout(()=>{server.closeAllConnections();resolve();},2000).unref();});}};
+  return{url,port:address.port,auth,catalog,resources,runtimes,server,async close(){await runtimes.close();for(const client of ws.clients)client.terminate();ws.close();server.closeIdleConnections();await new Promise<void>(resolve=>{server.close(()=>resolve());setTimeout(()=>{server.closeAllConnections();resolve();},2000).unref();});}};
 }

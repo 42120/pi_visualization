@@ -26,8 +26,8 @@ npm run check:packages
 npm audit --cache /tmp/pi-webui-npm-cache
 ```
 
-The overall test builds all three workspaces and runs **5 integration tests**:
-5 passed, 0 failed, 0 skipped. They cover:
+The overall test builds all three workspaces and runs **12 tests**:
+12 passed, 0 failed, 0 skipped. They cover:
 
 1. Source TypeScript host/worker execution with a selected cwd outside the checkout.
 2. Official SessionManager history creation, non-mutating preview, continuation
@@ -44,6 +44,24 @@ The overall test builds all three workspaces and runs **5 integration tests**:
    historical cwd selection, and extension-visible process cwd.
 5. The existing PiAgent extension suite loads under the new host, registers its
    command/capability gateway, and executes `/work` with a native UI status update.
+6. Regenerate/edit operations preserve recoverable native branches, and native
+   tree navigation returns the user's message for composer restoration.
+7. Resource management without Agent startup: native Skill parsing, creation,
+   content revisions, external edit conflicts, private backups, version restore,
+   user/compatibility registration switches, native reload, and trusted/untrusted
+   SYSTEM precedence with actually loaded resource metadata.
+8. Admin-only resource reads/writes, declared Markdown identifiers, cross-workspace
+   IDs, regular/dangling symlink escapes, multiple configured Markdown Skills in
+   one folder, oversized documents, and native configuration preservation.
+9. Native configuration/model reads and shared-default/API-key persistence before
+   Agent startup, conversation-only startup selections, no secret metadata in
+   responses, admin scope, and rejection without partial configuration writes.
+10. Native live/inactive history rename, saved model restoration, stale-rename
+    conflicts, and UI pin/archive preferences without JSONL modification.
+11. Date/pin/archive grouping and host/workspace/session draft isolation; serialized
+    draft recovery excludes image bytes and tolerates malformed stored text.
+12. Distinct browser cookie names for independent host instances on one domain,
+    legacy-cookie compatibility, and logout/revocation isolation between hosts.
 
 Tests use temporary agent/config/workspace directories and a deterministic
 in-process provider. No paid provider request or real user credential was used.
@@ -81,6 +99,63 @@ Screenshots are from an isolated workspace using the offline verification provid
 - [Mobile](screenshots/workbench-mobile.jpg)
 - [Native approval on mobile](screenshots/native-approval-mobile.jpg)
 
+The resource manager was also checked against the actual local
+`~/.pi/agent`, `~/.agents` and `/mnt/data/demo/pi-agent-extensions`. The real
+`~/.agent` directory was absent and was displayed as an optional missing source.
+The catalog discovered 10 Skills and the project's existing CLI history before
+any Agent started. Browser checks read native Skill/SYSTEM contents and exercised
+source filters, source/Markdown preview, draft retention/discard, and responsive
+list/detail navigation. Browser-only draft checks did not save real user files.
+
+- [Native resource editor](screenshots/resources-desktop.jpg)
+- [Native SYSTEM preview](screenshots/instructions-desktop.jpg)
+- [Mobile resource manager](screenshots/resources-mobile.jpg)
+- [Mobile resource editor](screenshots/resources-mobile-editor.jpg)
+
+The resource preview runs at `http://127.0.0.1:4317` with the real native agent
+directory and a separate private temporary UI state directory. The history files
+used by the earlier 4318 temporary preview were retained in their original directory.
+The active preview is now the native-config host on 4317. Pi's native read stores need
+temporary lock files; the actual-config preview required normal host filesystem
+access outside the sandbox's read-only home view. No actual user instruction,
+Skill, settings, or history content was changed by these read-only checks.
+
+## Workbench flow iteration
+
+The second product pass replaces modal-centered navigation with stable
+conversation/project/customization/running/settings destinations and a collapsible
+sidebar. See [experience and gap review](workbench-experience.md).
+
+The compiled workbench was exercised using the offline provider at 1365×900 and
+390×844. Browser checks covered native history rename, pin and archive/restore,
+per-project and per-session draft retention, tab reload, global search with
+keyboard selection, unsaved resource navigation protection, Skill insertion,
+conversation-only thinking selection before first send, native response,
+running-session navigation, file-path references, theme switching, and the
+searchable default-model picker. Shared-default saving used only a disposable
+agent directory. OAuth-only provider metadata correctly showed its native login
+entry without an API-key form. Real OAuth authorization was not performed.
+
+At 390px, both conversation and settings document widths remained 390px. The
+send control stayed inside the viewport. The existing native configuration and
+10-Skill inventory were also opened in the redesigned workbench without starting
+a real Agent or saving real user content.
+
+Browser verification found and repaired a same-domain/multiple-port cookie
+collision. New cookies include the persistent host identity, so distinct hosts
+keep independent browser sessions. Legacy cookies remain readable for migration;
+new successful sign-in uses the scoped name. Sign-in also clears the submitted
+connection key from form state after success.
+
+Additional screenshots for this iteration:
+
+- [Redesigned native workbench](screenshots/workbench-v2-desktop.jpg)
+- [Redesigned mobile workbench](screenshots/workbench-v2-mobile.jpg)
+- [Customization workspace](screenshots/customize-workspace.jpg)
+- [Neutral dark settings](screenshots/settings-dark.jpg)
+- [Mobile settings](screenshots/settings-mobile.jpg)
+- [Mobile searchable model picker](screenshots/model-picker-mobile.jpg)
+
 ## Material limits
 
 - CLI and UI are independent. Live linkage is outside scope. Concurrent writes to
@@ -98,6 +173,11 @@ Screenshots are from an isolated workspace using the offline verification provid
   macOS host was used for validation.
 - Host restart preserves native history, not a running tool process or durable
   event journal. Keep the foreground host alive for live tasks.
+- Integrated Git diff/apply/worktree workflows, extension/connector marketplaces,
+  scheduling/cloud handoff, and arbitrary TUI conversion remain product gaps;
+  the workbench does not claim full parity with DSH, Codex, or Claude Desktop.
+- Draft text survives a tab reload in that tab's sessionStorage. Unsent images
+  remain in memory and are lost on reload; drafts are not synced between devices.
 - Package names are local development names. Namespace ownership, release
   metadata/licensing, and npm publication remain separate release decisions.
 
@@ -115,9 +195,16 @@ the chat's tool results.
 | `npm run check:packages` | Created local tarballs and disposable consumer installation | Passed; temporary consumers removed |
 | Native SDK compatibility check | Read/appended a temporary copy of UI history using installed CLI SDK | Passed; copy removed |
 | Browser automation | Operated isolated loopback preview and saved screenshots | Completed; preview retained for review |
+| Resource manager implementation | Added native resource catalog, admin routes, typed SDK and responsive editor | Integrated locally; backups and revision checks verified |
+| Actual-config preview | Loaded native metadata/history and opened files using normal host access for SDK read locks | Read-only content verification; separate temporary UI state |
+| Unsaved-draft/browser layout repair | Replaced blocking browser confirmation with an in-page dialog; bounded desktop/mobile editor scrolling | Scoped UI repair, browser checked |
+| Workbench product iteration | Added project/navigation/settings surfaces, session organization, independent drafts, model picker and composer context flows | Built and browser checked at desktop/mobile sizes |
+| Native configuration and startup selections | Added sanitized pre-Agent settings/model services and per-session model/thinking overrides | Native persistence and permissions covered by isolated tests |
+| Multi-host browser connection repair | Namespaced cookies by persistent host identity; retained legacy compatibility and cleared submitted connection form state | Two-host cookie/revocation test and browser reload verified |
 
 Repairs found during verification included native 1.3 API changes, delayed native
 history append detection, child-process entry flags/cwd/TypeScript loader handling,
 mobile execution-control overflow, native input placeholder semantics, and the
-false disconnect status caused by an intentional subscription teardown. No
-commit, push, publication, global installation, or remote exposure was performed.
+false disconnect status caused by an intentional subscription teardown. These
+checks did not publish npm packages, install globally, or expose the host remotely.
+GitHub repository synchronization is separate from npm publication.

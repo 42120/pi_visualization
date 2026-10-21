@@ -17,13 +17,13 @@ export async function waitFor(read, predicate, label, timeout = 30000) {
   }
   throw new Error('Timed out: ' + label + ' (' + value?.status + ')');
 }
-export async function fixture(extraExtensions = []) {
+export async function fixture(extraExtensions = [], options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pi-webui-test-'));
   const cwd = join(directory, 'project'); const agentDir = join(directory, 'agent'); const stateDir = join(directory, 'state');
   await Promise.all([mkdir(cwd), mkdir(agentDir), mkdir(join(directory, 'other-project'))]);
   await writeFile(join(cwd, 'README.md'), '# Verification workspace\n\nThis is a disposable native Pi workspace.\n');
   await writeFile(join(agentDir, 'settings.json'), JSON.stringify({defaultProvider: 'webui-test', defaultModel: 'faux-1', compaction: {enabled: false}, retry: {enabled: false}}));
-  const host = await startServer({cwd, agentDir, stateDir, roots: [directory], port: 0, extensions: [fileURLToPath(new URL('./fixtures/offline-extension.ts', import.meta.url)), ...extraExtensions]});
+  const host = await startServer({cwd, agentDir, stateDir, roots: [directory], port: 0, userResourceDirs: [join(directory, '.agent')], extensions: [fileURLToPath(new URL('./fixtures/offline-extension.ts', import.meta.url)), ...extraExtensions], ...options});
   const client = createWorkbenchClient({baseUrl: host.url});
   await client.connect(host.auth.bootstrap, 'Integration test');
   const workspace = await client.workspaces.open(cwd);

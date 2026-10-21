@@ -6,9 +6,10 @@ import type {AgentSession,AgentSessionRuntime,ExtensionUIContext,ExtensionUIDial
 import type {RuntimeSnapshot,Interaction,PluginPanel,TranscriptMessage,AuthProvider} from '@pi-webui/sdk/protocol';
 import {treeEntries,transcript} from '../catalog/index.js';
 import {errorMessage} from '../server/errors.js';
+import {extraUserSkills} from '../resources/index.js';
 
 let runtime:AgentSessionRuntime|undefined;
-let runtimeId='';let closed=false;let poll:ReturnType<typeof setInterval>|undefined;let refresh:ReturnType<typeof setTimeout>|undefined;
+let runtimeId='';let closed=false;let initializing=true;let poll:ReturnType<typeof setInterval>|undefined;let refresh:ReturnType<typeof setTimeout>|undefined;
 let statuses:Record<string,string>={};let widgets:Record<string,string[]>={};let diagnostics:string[]=[];let error:string|undefined;
 let partialMessage:TranscriptMessage|undefined;
 const interactions=new Map<string,{interaction:Interaction;resolve:(value:unknown)=>void;timer?:ReturnType<typeof setTimeout>}>();
@@ -56,10 +57,13 @@ function snapshot():Partial<RuntimeSnapshot>{
   if(!runtime)return{id:runtimeId,status:error?'error':'starting',error,interactions:[...interactions.values()].map(i=>i.interaction)};
   const session=runtime.session;const services=runtime.services;const available=new Set(services.modelRuntime.getAvailableSnapshot().map(m=>m.provider+'/'+m.id));
   const loaded=services.resourceLoader.getExtensions();
+  const loader=services.resourceLoader;
+  const resources={skills:loader.getSkills().skills.map(s=>({name:s.name,path:s.filePath})),instructions:[...new Set([...loader.getAgentsFiles().agentsFiles.map(f=>f.path),...loader.getAppendSystemPromptSources().map(f=>f.path),...[loader.getSystemPromptSource()?.path].filter((p):p is string=>Boolean(p))])]};
+  const queue={steering:[...session.getSteeringMessages()],followUp:[...session.getFollowUpMessages()]};
   const branch=session.sessionManager.getBranch();
   const messages=transcript(branch);
   if(partialMessage&&!messages.some(m=>m.role===partialMessage!.role&&m.timestamp===partialMessage!.timestamp&&m.toolCallId===partialMessage!.toolCallId))messages.push(partialMessage);
-  return{id:runtimeId,sessionId:session.sessionId,cwd:session.sessionManager.getCwd(),name:session.sessionManager.getSessionName(),status:error?'error':session.isStreaming?'running':'idle',streaming:session.isStreaming,model:session.model?session.model.provider+'/'+session.model.id:'',thinking:session.thinkingLevel,thinkingLevels:thinkingLevels(session),messages,models:services.modelRuntime.getModels().map(m=>({id:m.id,provider:m.provider,name:m.name,qualifiedId:m.provider+'/'+m.id,contextWindow:m.contextWindow,reasoning:m.reasoning,available:available.has(m.provider+'/'+m.id)})),tools:session.getAllTools().map(t=>({name:t.name,description:t.description??''})),commands:session.extensionRunner.getRegisteredCommands().map(c=>({name:c.invocationName,description:c.description??''})),extensions:loaded.extensions.map(e=>({path:e.path,tools:[...e.tools.keys()],commands:[...e.commands.keys()]})),diagnostics:[...new Set([...diagnostics,...services.diagnostics.map(d=>d.message),...loaded.errors.map(e=>e.path+': '+e.error)])],statuses,widgets,panels:panels(),interactions:[...interactions.values()].map(i=>i.interaction),usage:session.getSessionStats(),autoCompact:session.autoCompactionEnabled,tree:treeEntries(session.sessionManager.getEntries()),leafId:session.sessionManager.getLeafId(),error,sessionRef:session.sessionFile};
+  return{id:runtimeId,sessionId:session.sessionId,cwd:session.sessionManager.getCwd(),name:session.sessionManager.getSessionName(),status:error?'error':initializing?'starting':session.isStreaming?'running':'idle',streaming:session.isStreaming,model:session.model?session.model.provider+'/'+session.model.id:'',thinking:session.thinkingLevel,thinkingLevels:thinkingLevels(session),messages,models:services.modelRuntime.getModels().map(m=>({id:m.id,provider:m.provider,name:m.name,qualifiedId:m.provider+'/'+m.id,contextWindow:m.contextWindow,reasoning:m.reasoning,available:available.has(m.provider+'/'+m.id)})),tools:session.getAllTools().map(t=>({name:t.name,description:t.description??''})),commands:session.extensionRunner.getRegisteredCommands().map(c=>({name:c.invocationName,description:c.description??''})),extensions:loaded.extensions.map(e=>({path:e.path,tools:[...e.tools.keys()],commands:[...e.commands.keys()]})),resources,queue,diagnostics:[...new Set([...diagnostics,...services.diagnostics.map(d=>d.message),...loaded.errors.map(e=>e.path+': '+e.error),...loader.getSkills().diagnostics.map(d=>d.message)])],statuses,widgets,panels:panels(),interactions:[...interactions.values()].map(i=>i.interaction),usage:session.getSessionStats(),autoCompact:session.autoCompactionEnabled,tree:treeEntries(session.sessionManager.getEntries()),leafId:session.sessionManager.getLeafId(),error,sessionRef:session.sessionFile};
 }
 function publish(){if(closed)return;checkpoint();emit('snapshot',snapshot());}
 function schedule(){clearTimeout(refresh);refresh=setTimeout(publish,120);}
@@ -97,7 +101,7 @@ async function bind(session:AgentSession){
   unsubscribe=session.subscribe(event=>{if(event.type==='message_start'||event.type==='message_update')partialMessage=event.message as unknown as TranscriptMessage;if(event.type==='message_end'||event.type==='agent_settled')partialMessage=undefined;if(event.type==='message_end'&&event.message.role==='assistant'&&event.message.stopReason==='error'){error=event.message.errorMessage??'Model request failed';emit('error',{message:error});}emit('pi',event);if(event.type!=='message_update')schedule();if(event.type==='agent_settled')publish();});
   await session.bindExtensions({mode:'rpc',uiContext:uiContext(),onError:e=>{diagnostics.push(e.error);schedule();},commandContextActions:{waitForIdle:()=>session.waitForIdle(),newSession:async options=>runtime!.newSession(options),switchSession:async(path,options)=>runtime!.switchSession(path,options),fork:async(id,options)=>runtime!.fork(id,options),navigateTree:async(id,options)=>session.navigateTree(id,options),reload:async()=>session.reload()},shutdownHandler:()=>{emit('status',{notification:{message:'Extension requested runtime shutdown.',type:'warning'}});}});
 }
-async function initialize(input:{id:string;cwd:string;agentDir:string;sessionDir:string;sessionFile?:string;trust?:boolean;extensions:string[]}){
+async function initialize(input:{id:string;cwd:string;agentDir:string;sessionDir:string;sessionFile?:string;trust?:boolean;extensions:string[];userResourceDirs:string[];model?:string;thinking?:string}){
   runtimeId=input.id;initTheme('dark',false);
   const trustStore=new ProjectTrustStore(input.agentDir);
   const factory:CreateAgentSessionRuntimeFactory=async({cwd,sessionManager,sessionStartEvent})=>{
@@ -105,13 +109,16 @@ async function initialize(input:{id:string;cwd:string;agentDir:string;sessionDir
     const start=SettingsManager.create(cwd,input.agentDir,{projectTrusted:false});
     const trusted=input.trust??trustStore.get(cwd)??(start.getDefaultProjectTrust()==='always');
     const settings=SettingsManager.create(cwd,input.agentDir,{projectTrusted:trusted});
-    const services=await createAgentSessionServices({cwd,agentDir:input.agentDir,settingsManager:settings,modelRuntimeSignal:AbortSignal.timeout(30000),resourceLoaderOptions:{additionalExtensionPaths:input.extensions,extensionFactories:[{name:'codemode',builtin:true,replaceable:true,factory:createCodemodeExtension()},{name:'tool_search',builtin:true,replaceable:true,factory:createToolSearchExtension()},{name:'mcp',builtin:true,replaceable:true,factory:createMcpExtension()}]}});
+    const services=await createAgentSessionServices({cwd,agentDir:input.agentDir,settingsManager:settings,modelRuntimeSignal:AbortSignal.timeout(30000),resourceLoaderOptions:{additionalExtensionPaths:input.extensions,skillsOverride:base=>extraUserSkills(base,input.userResourceDirs??[],settings),extensionFactories:[{name:'codemode',builtin:true,replaceable:true,factory:createCodemodeExtension()},{name:'tool_search',builtin:true,replaceable:true,factory:createToolSearchExtension()},{name:'mcp',builtin:true,replaceable:true,factory:createMcpExtension()}]}});
     const created=await createAgentSessionFromServices({services,sessionManager,sessionStartEvent});
     return{...created,services,diagnostics:services.diagnostics};
   };
   const manager=input.sessionFile?SessionManager.open(input.sessionFile,input.sessionDir):SessionManager.create(input.cwd,input.sessionDir);
   runtime=await createAgentSessionRuntime(factory,{cwd:manager.getCwd(),agentDir:input.agentDir,sessionManager:manager});
-  runtime.setRebindSession(bind);await bind(runtime.session);checkpoint();publish();
+  runtime.setRebindSession(bind);await bind(runtime.session);checkpoint();
+  if(input.model)await command('model',{model:input.model});
+  if(input.thinking)await command('thinking',{thinking:input.thinking});
+  initializing=false;publish();
   let last='';poll=setInterval(()=>{const next=JSON.stringify(panels());if(next!==last){last=next;emit('plugins',panels());}},1000);poll.unref();
 }
 function startPrompt(session:AgentSession,text:string,images:unknown,behavior?:'steer'|'followUp'){
@@ -130,7 +137,7 @@ async function command(action:string,args:Record<string,unknown>){
   if(!runtime)throw new Error('Runtime is still starting.');const session=runtime.session;const models=runtime.services.modelRuntime;
   if(!['snapshot','auth','respond','abort'].includes(action))unchanged();
   if(action==='snapshot')return snapshot();
-  if(action==='auth')return models.getProviders().map(p=>({id:p.id,name:p.name??p.id,...models.getProviderAuthStatus(p.id),oauth:Boolean(p.auth.oauth)})) as unknown as AuthProvider[];
+  if(action==='auth')return models.getProviders().map(p=>({id:p.id,name:p.name??p.id,...models.getProviderAuthStatus(p.id),oauth:Boolean(p.auth.oauth),apiKey:Boolean(p.auth.apiKey)})) as unknown as AuthProvider[];
   if(action==='respond'){const entry=interactions.get(String(args.id));if(!entry)throw new Error('INTERACTION_EXPIRED: This request has already ended.');if(entry.interaction.expiresAt&&entry.interaction.expiresAt<Date.now())throw new Error('INTERACTION_EXPIRED: Approval expired.');if(entry.interaction.kind==='select'&&args.value!==undefined&&!entry.interaction.options?.includes(String(args.value)))throw new Error('Invalid selection.');entry.resolve(args.value);return{};}
   if(action==='abort'){for(const entry of interactions.values())entry.resolve(undefined);await session.abort();publish();return{};}
   if(action==='prompt'){
@@ -164,7 +171,7 @@ async function command(action:string,args:Record<string,unknown>){
   publish();return editorText!==undefined?{editorText}:{};
 }
 process.on('message',async(message:{requestId:string;action:string;args:Record<string,unknown>})=>{
-  try{const result=message.action==='init'?await initialize(message.args as unknown as Parameters<typeof initialize>[0]):message.action==='shutdown'?await shutdown():await command(message.action,message.args);send({requestId:message.requestId,result});}catch(e){const messageText=errorMessage(e);send({requestId:message.requestId,error:messageText});if(!runtime){error=messageText;publish();}}
+  try{const result=message.action==='init'?await initialize(message.args as unknown as Parameters<typeof initialize>[0]):message.action==='shutdown'?await shutdown():await command(message.action,message.args);send({requestId:message.requestId,result});}catch(e){const messageText=errorMessage(e);send({requestId:message.requestId,error:messageText});if(!runtime||message.action==='init'){initializing=false;error=messageText;publish();}}
 });
 async function shutdown(){closed=true;clearInterval(poll);clearTimeout(refresh);for(const entry of [...interactions.values()])entry.resolve(undefined);await runtime?.session.abort();await runtime?.dispose();unsubscribe?.();setTimeout(()=>process.disconnect?.(),10).unref();}
 process.on('disconnect',()=>{void shutdown();});

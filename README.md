@@ -77,6 +77,24 @@ directory overrides, `--session-dir`, and repeatable `--history-dir` additions.
 The UI reads the complete active branch for display, including messages preceding
 compaction; the SDK still manages the model's compacted context.
 
+The **自定义** sidebar destination works before session startup. Administrators
+can inspect the native user/project sources, create/edit Skills, switch their
+registration, and edit `AGENTS.md`, `SYSTEM.md` and related instruction files.
+Saves detect external edits and keep private backups with version restoration.
+The editor distinguishes native prompt locations from files applied through
+AGENTS/extension references, and can reload the current idle session. The default
+shared user Skills location is `~/.agents/skills`; `~/.agent/skills` is supported
+as an optional compatibility source. See [resource management](docs/resource-management.md).
+
+The workbench has project navigation, a collapsible sidebar, global search,
+date-grouped history, native rename, reversible pin/archive actions, a running
+session list, and a dedicated settings page. Text drafts remain separate per
+workspace/session and survive a tab reload. Choose the model and thinking level
+before sending the first message; ordinary conversation selections leave native
+defaults unchanged. Appearance supports neutral light/dark/system themes.
+See [workbench experience](docs/workbench-experience.md) for the implemented flows,
+reference review, storage semantics, and remaining product gaps.
+
 The UI can preview without opening an Agent, resume the same JSONL, append messages,
 rename, navigate the native tree, fork, and release a runtime. CLI and UI should
 take turns writing a session. The upstream store does not supply a cross-program
@@ -134,6 +152,8 @@ configuration. The optional suite check loads an existing extension directory.
 
 - [Architecture](docs/ui-architecture.md)
 - [SDK and bridge contract](docs/sdk-contract.md)
+- [Native resource management](docs/resource-management.md)
+- [Workbench experience](docs/workbench-experience.md)
 - [Package structure and release boundaries](docs/npm-package-design.md)
 - [Application package](packages/app/README.md)
 - [Client SDK](packages/sdk/README.md)

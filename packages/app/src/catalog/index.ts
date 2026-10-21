@@ -75,7 +75,16 @@ export class Catalog {
     const entries=parseSessionEntries(raw);const history=entries.filter((e):e is SessionEntry=>e.type!=='session');const cwd=first.cwd||this.initialCwd;await this.checkPath(cwd);
     const native=await SessionManager.list(cwd,dirname(path));const item=native.find(s=>s.path===path);assert(item,'SESSION_NOT_FOUND','Could not read native session metadata.');
     const last=history.at(-1)?.id??null;const byId=new Map(history.map(e=>[e.id,e]));const branch:SessionEntry[]=[];let entry=last?byId.get(last):undefined;while(entry){branch.unshift(entry);entry=entry.parentId?byId.get(entry.parentId):undefined;}
-    return{session:{ref,id:item.id,cwd,name:item.name,created:item.created.toISOString(),modified:item.modified.toISOString(),messageCount:item.messageCount,firstMessage:item.firstMessage},messages:transcript(branch),tree:treeEntries(history),leafId:last};
+    const model=[...branch].reverse().find(e=>e.type==='model_change');
+    const thinking=[...branch].reverse().find(e=>e.type==='thinking_level_change');
+    return{session:{ref,id:item.id,cwd,name:item.name,created:item.created.toISOString(),modified:item.modified.toISOString(),messageCount:item.messageCount,firstMessage:item.firstMessage},messages:transcript(branch),tree:treeEntries(history),leafId:last,model:model?.type==='model_change'?model.provider+'/'+model.modelId:undefined,thinking:thinking?.type==='thinking_level_change'?thinking.thinkingLevel:undefined};
+  }
+  async rename(ref:string,name:string,modified?:string){
+    assert(name.trim().length>0&&name.length<=200&&!/[\x00-\x1f]/.test(name),'INVALID_NAME','Enter a session name under 200 characters.');
+    const before=await this.preview(ref);
+    assert(!modified||before.session.modified===modified,'SESSION_EXTERNALLY_MODIFIED','History changed in another program. Refresh before renaming.',409);
+    const path=this.getPath(ref);const native=SessionManager.open(path,dirname(path));native.appendSessionInfo(name.trim());
+    return(await this.preview(ref)).session;
   }
   preferences(){return this.store.value;}
   savePreferences(settings:Record<string,unknown>){this.store.value.settings={...this.store.value.settings,...settings};this.store.save();}

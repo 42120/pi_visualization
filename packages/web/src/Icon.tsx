@@ -1,5 +1,11 @@
 import type { CSSProperties } from 'react';
 const paths: Record<string, string> = {
+  sidebar:'M9 3v18M4 3h16v18H4Z',edit:'m14 4 6 6m-7-5 3-3 6 6-3 3M4 16l-1 5 5-1L19 9l-6-6Z',
+  grid:'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z',activity:'M3 12h4l3-8 4 16 3-8h4',
+  more:'M5 12h.01M12 12h.01M19 12h.01',pin:'m9 3 6 0-1 5 4 4v2h-5v7h-2v-7H6v-2l4-4Z',
+  archive:'M3 3h18v5H3ZM5 8v13h14V8M9 12h6',star:'m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z',
+  spark:'m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5ZM20 2v4m-2-2h4',
+  return:'M20 5v8H4m5-5-5 5 5 5',puzzle:'M9 3H3v6h3a3 3 0 1 1 0 6H3v6h6v-3a3 3 0 1 1 6 0v3h6v-6h-3a3 3 0 1 1 0-6h3V3h-6v3a3 3 0 1 1-6 0Z',
   plus: 'M12 5v14M5 12h14', search: 'm21 21-5-5M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15',
   folder: 'M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z',
   chat: 'M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2v-10A9.5 9.5 0 0 1 21 11.5Z',

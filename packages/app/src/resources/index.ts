@@ -1,12 +1,13 @@
 import {createHash, randomUUID} from 'node:crypto';
-import {existsSync, readFileSync, statSync} from 'node:fs';
-import {mkdir, readFile, readdir, realpath, rename, stat, writeFile} from 'node:fs/promises';
+import {existsSync, statSync} from 'node:fs';
+import {lstat, mkdir, readFile, readdir, readlink, realpath, rename, stat, writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {basename, dirname, join, matchesGlob, resolve} from 'node:path';
-import {loadProjectContextFiles, loadSkillsFromDir, SettingsManager} from '@earendil-works/pi-coding-agent';
+import {basename, dirname, join, matchesGlob, relative, resolve} from 'node:path';
+import {loadProjectContextFiles, loadSkills, SettingsManager} from '@earendil-works/pi-coding-agent';
+import type {LoadSkillsResult} from '@earendil-works/pi-coding-agent';
 import type {ManagedResource, NativeResourceState, ResourceCatalog, ResourceDocument, ResourceSource, ResourceVersion} from '@pi-webui/sdk/protocol';
 import {Catalog, identity, inside} from '../catalog/index.js';
-import {assert, ApiError} from '../server/errors.js';
+import {assert} from '../server/errors.js';
 
 type Source = ResourceSource & {boundary: string; settingsBase: string; skillPath: string; automatic: boolean};
 type RecordEntry = {resource: ManagedResource; source: Source};
@@ -16,17 +17,41 @@ const limit = 512 * 1024;
 // Match the native +/- exact-path and !glob resource settings. We always write
 // absolute +/- paths, leaving existing user patterns and other settings intact.
 export function skillEnabled(path: string, patterns: string[], base: string) {
-  const targets = [path, basename(path), path.slice(base.length + 1), dirname(path), basename(dirname(path)), dirname(path).slice(base.length + 1)];
-  const exact = (p: string) => targets.includes(p) || path === resolve(base, p) || dirname(path) === resolve(base, p);
+  const targets = [path, basename(path), relative(base, path), dirname(path), basename(dirname(path)), relative(base, dirname(path))];
+  const exact = (p: string) => path === resolve(base, p) || basename(path) === 'SKILL.md' && dirname(path) === resolve(base, p);
   let enabled = !patterns.some(p => p.startsWith('!') && targets.some(t => matchesGlob(t, p.slice(1))));
   if (patterns.some(p => p.startsWith('+') && exact(p.slice(1)))) enabled = true;
   if (patterns.some(p => p.startsWith('-') && exact(p.slice(1)))) enabled = false;
   return enabled;
 }
 
+export const defaultUserDirs = () => [join(homedir(), '.agents'), join(homedir(), '.agent')];
+
+// Native Pi already loads ~/.agents. Recompute compatibility/custom roots on
+// native reload so registration changes take effect in existing sessions too.
+export function extraUserSkills(base: LoadSkillsResult, userDirs: string[], settings: SettingsManager): LoadSkillsResult {
+  const result = {skills: [...base.skills], diagnostics: [...base.diagnostics]};
+  const paths = new Set(base.skills.map(s => s.filePath));
+  const names = new Set(base.skills.map(s => s.name));
+  for (const path of userDirs.filter(p => resolve(p) !== join(homedir(), '.agents'))) {
+    const dir = join(path, 'skills');
+    if (!existsSync(dir)) continue;
+    const extra = loadSkills({cwd: path, agentDir: path, skillPaths: [dir], includeDefaults: false});
+    result.diagnostics.push(...extra.diagnostics);
+    for (const skill of extra.skills) {
+      if (!skillEnabled(skill.filePath, settings.getGlobalSettings().skills ?? [], path) || paths.has(skill.filePath)) continue;
+      if (names.has(skill.name)) {result.diagnostics.push({type: 'warning', path: skill.filePath, message: `Skill name ${skill.name} is already loaded; compatibility resource skipped.`}); continue;}
+      paths.add(skill.filePath); names.add(skill.name); result.skills.push(skill);
+    }
+  }
+  return result;
+}
+
 async function canonicalFuture(path: string): Promise<string> {
   try {return await realpath(path);} catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const entry = await lstat(path).catch((failure: NodeJS.ErrnoException) => {if (failure.code !== 'ENOENT') throw failure; return undefined;});
+    if (entry?.isSymbolicLink()) return canonicalFuture(resolve(dirname(path), await readlink(path)));
     const parent = dirname(path);
     if (parent === path) throw error;
     return join(await canonicalFuture(parent), basename(path));
@@ -36,10 +61,12 @@ async function canonicalFuture(path: string): Promise<string> {
 export class Resources {
   readonly userDirs: string[];
   private records = new Map<string, RecordEntry>();
+  private workspaceRecords = new Map<string, Set<string>>();
+  private loadedResources = new Map<string, {state: NativeResourceState; runtimeId: string}>();
   private writes: Promise<unknown> = Promise.resolve();
   private backupDir: string;
 
-  constructor(readonly catalog: Catalog, userDirs = [join(homedir(), '.agents'), join(homedir(), '.agent')]) {
+  constructor(readonly catalog: Catalog, userDirs = defaultUserDirs()) {
     this.userDirs = userDirs.map(p => resolve(p));
     this.backupDir = join(catalog.stateDir, 'resource-backups');
   }
@@ -49,6 +76,7 @@ export class Resources {
     return result;
   }
   private settings(cwd: string) {return SettingsManager.create(cwd, this.catalog.agentDir, {projectTrusted: true});}
+  clearLoaded(workspaceId: string) {this.loadedResources.delete(workspaceId);}
   private async guard(entry: RecordEntry) {
     const root = await canonicalFuture(entry.source.skillPath && entry.resource.kind === 'skill' ? entry.source.skillPath : entry.source.path);
     const boundary = await canonicalFuture(entry.source.boundary);
@@ -61,8 +89,8 @@ export class Resources {
     const ws = this.catalog.getWorkspace(workspaceId);
     const result: Source[] = [];
     const add = (path: string, label: string, scope: Source['scope'], boundary: string, skillPath = join(path, 'skills'), automatic = true) => {
-      if (result.some(s => s.path === path)) return;
-      result.push({id: identity(path), path, label, scope, boundary, skillPath, settingsBase: path, automatic, exists: existsSync(path), writable: scope !== 'package', canCreateSkill: scope !== 'package'});
+      if (result.some(s => s.path === path && s.skillPath === skillPath)) return;
+      result.push({id: identity(automatic ? path : 'skill-source:' + skillPath), path, label, scope, boundary, skillPath, settingsBase: automatic ? path : scope === 'user' ? this.catalog.agentDir : join(ws.cwd, '.pi'), automatic, exists: existsSync(path), writable: scope !== 'package', canCreateSkill: scope !== 'package' && automatic});
     };
     add(this.catalog.agentDir, 'Pi 用户资源', 'user', this.catalog.agentDir);
     for (const path of this.userDirs) add(path, basename(path) + ' 用户资源', 'user', path);
@@ -84,47 +112,55 @@ export class Resources {
         const path = resolve(base, value.replace(/^~(?=$|\/)/, homedir()));
         if (!existsSync(path)) continue;
         const directory = statSync(path).isDirectory() ? path : dirname(path);
-        add(directory, '配置的 Skill 路径', scope, directory, path, false);
+        add(directory, '配置的 Skill 路径 · ' + basename(path), scope, directory, path, false);
       }
     }
     return result;
   }
   async list(workspaceId: string, loaded?: NativeResourceState, runtimeId?: string): Promise<ResourceCatalog> {
+    if (loaded && runtimeId) this.loadedResources.set(workspaceId, {state: loaded, runtimeId});
+    const active = this.loadedResources.get(workspaceId);
+    loaded ??= active?.state;
+    runtimeId ??= active?.runtimeId;
     const ws = this.catalog.getWorkspace(workspaceId);
     const sources = await this.sources(workspaceId);
     const settings = this.settings(ws.cwd);
     const skills: ManagedResource[] = [], instructions: ManagedResource[] = [], diagnostics: string[] = [];
     const nativeContext = new Set(loadProjectContextFiles({cwd: ws.cwd, agentDir: this.catalog.agentDir}).map(f => f.path));
-    const register = async (source: Source, path: string, kind: ManagedResource['kind'], name: string, description: string, problems: string[] = []) => {
+    const ids = new Set<string>();
+    const register = async (source: Source, path: string, kind: ManagedResource['kind'], name: string, description: string, problems: string[] = [], native = true) => {
       if ([...skills, ...instructions].some(r => r.path === path)) return;
       const patterns = (source.scope === 'project' ? settings.getProjectSettings() : settings.getGlobalSettings()).skills ?? [];
-      const item: ManagedResource = {id: identity(path), sourceId: source.id, path, kind, name, description, exists: existsSync(path), writable: source.writable, enabled: kind !== 'skill' || skillEnabled(path, patterns, source.settingsBase), requiresTrust: source.scope === 'project' && this.catalog.effectiveTrust(ws.cwd) !== true && kind === 'skill', diagnostics: problems};
+      const item: ManagedResource = {id: identity(path), sourceId: source.id, path, kind, name, description, exists: existsSync(path), writable: source.writable, enabled: kind !== 'skill' || skillEnabled(path, patterns, source.settingsBase), native, requiresTrust: source.scope === 'project' && this.catalog.effectiveTrust(ws.cwd) !== true && kind === 'skill', diagnostics: [...problems]};
       if (loaded) item.loaded = kind === 'skill' ? loaded.skills.some(s => s.path === path) : loaded.instructions.includes(path);
       const entry = {source, resource: item};
       try {await this.guard(entry);} catch {item.writable = false; item.diagnostics.push('Resource link leaves its managed source; preview/edit are unavailable.');}
       this.records.set(item.id, entry);
+      ids.add(item.id);
       (kind === 'skill' ? skills : instructions).push(item);
     };
     for (const source of sources) {
       if (existsSync(source.skillPath)) {
-        const result = loadSkillsFromDir({dir: source.skillPath, source: source.scope});
+        const result = loadSkills({cwd: ws.cwd, agentDir: this.catalog.agentDir, skillPaths: [source.skillPath], includeDefaults: false});
         diagnostics.push(...result.diagnostics.map(d => d.message));
         for (const skill of result.skills) await register(source, skill.filePath, 'skill', skill.name, skill.description, result.diagnostics.filter(d => d.path === skill.filePath).map(d => d.message));
         for (const problem of result.diagnostics) if (problem.path && /\.md$/i.test(problem.path) && !skills.some(s => s.path === problem.path)) await register(source, problem.path, 'skill', basename(dirname(problem.path)), '', [problem.message]);
       }
       if (!source.automatic) continue;
       for (const name of ['AGENTS.md', 'SYSTEM.md', 'APPEND_SYSTEM.md']) {
-        await register(source, join(source.path, name), 'instruction', name, name === 'AGENTS.md' ? 'Agent 工作约定' : name === 'SYSTEM.md' ? '系统指令（替换默认系统提示）' : '附加系统指令');
+        const native = name === 'AGENTS.md' ? source.path === this.catalog.agentDir : source.path === this.catalog.agentDir || source.path === join(ws.cwd, '.pi');
+        await register(source, join(source.path, name), 'instruction', name, native ? name === 'AGENTS.md' ? 'Pi 用户工作约定' : name === 'SYSTEM.md' ? 'Pi 系统指令；受信任的项目 .pi 文件优先' : 'Pi 附加系统指令；受信任的项目 .pi 文件优先' : '参考文件；由 AGENTS 或扩展引用时生效', [], native);
       }
       if (existsSync(source.path)) for (const name of await readdir(source.path)) {
-        if (/^(agents(?:\.override)?|system|append_system|auto_flash_system)\.md$/i.test(name)) await register(source, join(source.path, name), 'instruction', name, '用户或插件指令文件');
+        if (/^(agents(?:\.override)?|claude|system|append_system|auto_flash_system)\.md$/i.test(name)) await register(source, join(source.path, name), 'instruction', name, '用户或插件指令文件', [], nativeContext.has(join(source.path, name)));
       }
     }
     // Project-root AGENTS/SYSTEM files are editable without moving them into .pi.
     const projectSource: Source = {id: identity(ws.cwd), path: ws.cwd, label: '项目根目录指令', scope: 'project', boundary: ws.cwd, skillPath: '', settingsBase: join(ws.cwd, '.pi'), automatic: true, exists: true, writable: true, canCreateSkill: false};
     sources.push(projectSource);
     await register(projectSource, join(ws.cwd, 'AGENTS.md'), 'instruction', 'AGENTS.md', '项目工作约定，沿父目录链继承');
-    await register(projectSource, join(ws.cwd, 'SYSTEM.md'), 'instruction', 'SYSTEM.md', '项目参考指令；根目录文件由 AGENTS/插件引用，Pi 默认读取 .pi/SYSTEM.md');
+    await register(projectSource, join(ws.cwd, 'SYSTEM.md'), 'instruction', 'SYSTEM.md', '项目参考指令；根目录文件由 AGENTS/插件引用，Pi 默认读取 .pi/SYSTEM.md', [], false);
+    for (const name of ['AGENTS.override.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD', 'system.md', 'agents.md']) if (existsSync(join(ws.cwd, name))) await register(projectSource, join(ws.cwd, name), 'instruction', name, '项目指令文件', [], nativeContext.has(join(ws.cwd, name)));
     for (const path of nativeContext) {
       if (instructions.some(i => i.path === path)) continue;
       const source: Source = {...projectSource, id: identity(dirname(path)), path: dirname(path), boundary: dirname(path), label: '继承的指令', writable: this.catalog.roots.some(r => inside(r, path))};
@@ -137,15 +173,14 @@ export class Resources {
       if (!sources.some(s => s.id === source.id)) sources.push(source);
       await register(source, skill.path, 'skill', skill.name, '由当前会话的原生资源加载器提供');
     }
+    this.workspaceRecords.set(workspaceId, ids);
     return {sources: sources.map(({boundary, settingsBase, skillPath, automatic, ...source}) => source), skills, instructions, diagnostics: [...new Set(diagnostics)], runtimeId};
   }
   private async entry(workspaceId: string, id: string) {
     await this.list(workspaceId);
     const entry = this.records.get(id);
     assert(entry, 'RESOURCE_NOT_FOUND', 'Resource is no longer available. Refresh its source.', 404);
-    const sources = await this.sources(workspaceId);
-    const ws = this.catalog.getWorkspace(workspaceId);
-    assert(sources.some(s => s.id === entry.source.id) || entry.resource.kind === 'instruction' && inside(entry.source.path, ws.cwd) || entry.source.scope === 'package', 'RESOURCE_NOT_FOUND', 'Resource does not belong to this workspace.', 404);
+    assert(this.workspaceRecords.get(workspaceId)?.has(id), 'RESOURCE_NOT_FOUND', 'Resource does not belong to this workspace.', 404);
     await this.guard(entry);
     return entry;
   }
@@ -184,7 +219,7 @@ export class Resources {
       assert(source?.canCreateSkill && source.writable && source.automatic, 'RESOURCE_READ_ONLY', 'Choose a managed user or project source.');
       const path = join(source.skillPath, name, 'SKILL.md');
       assert(!existsSync(path), 'RESOURCE_EXISTS', 'This skill already exists.', 409);
-      const item: ManagedResource = {id: identity(path), sourceId, path, kind: 'skill', name, description: '', exists: false, writable: true, enabled: true, requiresTrust: false, diagnostics: []};
+      const item: ManagedResource = {id: identity(path), sourceId, path, kind: 'skill', name, description: '', exists: false, writable: true, enabled: true, native: true, requiresTrust: false, diagnostics: []};
       const entry = {source, resource: item}; await this.guard(entry);
       await mkdir(dirname(path), {recursive: true});
       await writeFile(path, `---\nname: ${name}\ndescription: Describe when this skill should be used.\n---\n\n# ${name}\n\nAdd the skill instructions here.\n`, {flag: 'wx', mode: 0o600});
@@ -195,18 +230,16 @@ export class Resources {
   async setEnabled(workspaceId: string, id: string, enabled: boolean) {
     return this.serial(async () => {
       const entry = await this.entry(workspaceId, id);
-      assert(entry.resource.kind === 'skill' && entry.source.scope !== 'package', 'RESOURCE_READ_ONLY', 'Package skills are managed by their owning package.', 403);
+      assert(entry.resource.kind === 'skill' && entry.resource.writable && entry.source.scope !== 'package', 'RESOURCE_READ_ONLY', 'This skill is read-only.', 403);
       const ws = this.catalog.getWorkspace(workspaceId);
       const settings = this.settings(ws.cwd);
       const project = entry.source.scope === 'project';
-      if (project) {
-        const config = join(ws.cwd, '.pi', 'settings.json');
-        assert(inside(await canonicalFuture(ws.cwd), await canonicalFuture(config)), 'RESOURCE_SYMLINK_ESCAPE', 'Project settings link leaves this workspace.', 403);
-      }
       const before = (project ? settings.getProjectSettings() : settings.getGlobalSettings()).skills ?? [];
       const paths = before.filter(p => p !== '+' + entry.resource.path && p !== '-' + entry.resource.path);
       paths.push((enabled ? '+' : '-') + entry.resource.path);
       const config = project ? join(ws.cwd, '.pi', 'settings.json') : join(this.catalog.agentDir, 'settings.json');
+      assert(inside(await canonicalFuture(project ? ws.cwd : this.catalog.agentDir), await canonicalFuture(config)), 'RESOURCE_SYMLINK_ESCAPE', 'Settings link leaves its declared directory.', 403);
+      assert(!settings.drainErrors().length, 'RESOURCE_SAVE_FAILED', 'Repair invalid native settings before changing skill registration.', 409);
       if (existsSync(config)) await this.backup(config, await readFile(config, 'utf8'));
       project ? settings.setProjectSkillPaths(paths) : settings.setSkillPaths(paths);
       await settings.flush();
@@ -217,12 +250,13 @@ export class Resources {
   }
   async versions(workspaceId: string, id: string): Promise<ResourceVersion[]> {
     const entry = await this.entry(workspaceId, id);
+    const path = await this.guard(entry);
     if (!existsSync(this.backupDir)) return [];
     const versions = [];
     for (const name of await readdir(this.backupDir)) {
       if (!/^[0-9a-f-]+\.json$/.test(name)) continue;
       const backup = JSON.parse(await readFile(join(this.backupDir, name), 'utf8'));
-      if (backup.path === entry.resource.path) versions.push({id: backup.id, createdAt: backup.createdAt, path: backup.path});
+      if (backup.path === path) versions.push({id: backup.id, createdAt: backup.createdAt, path: backup.path});
     }
     return versions.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
@@ -230,14 +264,11 @@ export class Resources {
     return this.serial(async () => {
       assert(/^[0-9a-f-]{36}$/.test(versionId), 'RESOURCE_NOT_FOUND', 'Unknown version.', 404);
       const entry = await this.entry(workspaceId, id);
-      const backup = JSON.parse(await readFile(join(this.backupDir, versionId + '.json'), 'utf8'));
-      assert(backup.path === entry.resource.path, 'RESOURCE_NOT_FOUND', 'Version belongs to another resource.', 404);
+      const file = join(this.backupDir, versionId + '.json');
+      assert(existsSync(file), 'RESOURCE_NOT_FOUND', 'Unknown version.', 404);
+      const backup = JSON.parse(await readFile(file, 'utf8'));
+      assert(backup.path === await this.guard(entry), 'RESOURCE_NOT_FOUND', 'Version belongs to another resource.', 404);
       return this.saveInner(workspaceId, id, backup.content, expected);
     });
-  }
-  async additionalSkillPaths(workspaceId: string) {
-    const all = await this.list(workspaceId);
-    const nativeUser = join(homedir(), '.agents');
-    return all.skills.filter(s => s.enabled && !s.requiresTrust && all.sources.some(source => source.id === s.sourceId && this.userDirs.includes(source.path) && source.path !== nativeUser)).map(s => s.path);
   }
 }

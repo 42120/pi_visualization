@@ -16,6 +16,18 @@ and JSONL sessions. Use `--agent-dir`, `--session-dir`, `--history-dir`, and `--
 for explicit locations. Releasing a session allows sequential continuation in CLI.
 Do not write the same session concurrently from CLI and WebUI.
 
+The **自定义** sidebar destination manages shared `~/.pi/agent` and
+`~/.agents/skills` resources, optional `~/.agent/skills`, and project resources.
+Administrators can create/edit Skills, change registration, edit AGENTS/SYSTEM
+files, and restore private backups without starting an Agent. Native instruction
+precedence is retained; idle sessions can reload resources through the SDK.
+
+The browser workbench includes project navigation, history search and native
+rename, UI-only pins/archives, independent text drafts, running sessions, and
+sectioned settings. Model selection works before Agent startup. Explicitly
+saving model defaults uses native settings; conversation-only selections do not
+change those defaults. The appearance can follow light/dark/system preferences.
+
 The host listens on loopback by default. Startup opens an authenticated browser;
 `serve` or `--no-open` suppresses this. The private UI state directory contains
 `connection.json` (mode 0600) for manual connection. Never share the owner key;

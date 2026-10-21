@@ -25,9 +25,28 @@ or localStorage. A cross-origin UI needs an explicit host `--allow-origin` entry
 Node clients should retain the device token from `connect()` if needed across
 processes. This SDK exposes no existing Pi provider secrets.
 
-API groups: `host`, `workspaces`, `sessions`, `execution`, `interactions`, `files`,
-`auth`, and `devices`. Protocol DTOs are exported from `@pi-webui/sdk/protocol`.
+API groups: `host`, `workspaces`, `configuration`, `sessions`, `execution`, `interactions`, `files`,
+`resources`, `auth`, and `devices`. Protocol DTOs are exported from `@pi-webui/sdk/protocol`.
 `WorkbenchError` provides `code`, `message`, and optional `details`.
+
+Administrators can manage native Markdown resources before opening a session:
+`resources.list/read/save/createSkill/setEnabled/versions/restore`. Saves require
+the revision from `read()` and return `RESOURCE_CONFLICT` when another editor has
+changed the file. The host backs up overwritten content. Resource IDs are issued
+by the catalog; clients cannot supply arbitrary host file paths.
+
+`configuration.describe(workspaceId)` returns sanitized native model/provider
+metadata and defaults without creating an Agent, loading extensions, refreshing
+OAuth, or fetching provider catalogs. `configuration.saveDefaults()` and
+`configuration.setKey()` require administrator scope and use native persistence.
+Provider metadata includes optional API-key support. Extensions can add further
+providers/models when a worker loads them.
+
+`sessions.open({workspaceId, model, thinking})` accepts conversation-only startup
+selections; they do not replace shared defaults. `sessions.rename(ref, name,
+modified?)` uses native session metadata. Use the current `modified` timestamp
+when renaming inactive history to detect external edits. UI pin/archive state is
+stored separately through `host.savePreferences()` and leaves JSONL untouched.
 
 Commands accept a caller-supplied `requestId` for retry deduplication while the host
 is running. WebSocket connections use a 30-second single-use ticket. Reconnect

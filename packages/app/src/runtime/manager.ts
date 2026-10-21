@@ -22,7 +22,7 @@ export class Runtime extends EventEmitter {
   readonly id=randomUUID();readonly streamId=randomUUID();seq=0;
   snapshot:RuntimeSnapshot;
   child:ChildProcess;private pending=new Map<string,{resolve:(v:unknown)=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();private ended=false;
-  constructor(readonly catalog:Catalog,cwd:string,sessionFile:string|undefined,sessionDir:string,trust:boolean|undefined,extensions:string[]){
+  constructor(readonly catalog:Catalog,cwd:string,sessionFile:string|undefined,sessionDir:string,trust:boolean|undefined,extensions:string[],userResourceDirs:string[],selection:Pick<OpenSessionInput,'model'|'thinking'>={}){
     super();this.setMaxListeners(100);
     this.snapshot={id:this.id,sessionId:'',cwd,streaming:false,status:'starting',messages:[],model:'',thinking:'medium',thinkingLevels:[],models:[],tools:[],commands:[],extensions:[],diagnostics:[],statuses:{},widgets:{},panels:[],interactions:[],usage:{},autoCompact:false,tree:[],leafId:null,streamId:this.streamId,seq:0,sessionRef:sessionFile?catalog.reference(sessionFile):undefined};
     this.child=fork(new URL(import.meta.url.endsWith('.ts')?'./worker.ts':'./worker.js',import.meta.url),[],{cwd,env:{...process.env,PI_CODING_AGENT_DIR:catalog.agentDir},execArgv:workerArgs(),stdio:['ignore','ignore','pipe','ipc'],serialization:'advanced'});
@@ -49,7 +49,7 @@ export class Runtime extends EventEmitter {
       }
     });
     this.child.on('exit',(code)=>{this.ended=true;for(const entry of this.pending.values()){clearTimeout(entry.timer);entry.reject(new ApiError('RUNTIME_EXITED','Runtime stopped ('+code+').',500));}this.pending.clear();if(this.snapshot.status!=='error')this.snapshot.status='error';this.snapshot.streaming=false;this.publish('closed',{message:'Runtime stopped. History remains available.'});});
-    void this.call('init',{id:this.id,cwd,sessionFile,sessionDir,agentDir:catalog.agentDir,trust,extensions},120000).catch(e=>{this.snapshot.status='error';this.snapshot.error=errorMessage(e);this.publish('snapshot',this.snapshot);});
+    void this.call('init',{id:this.id,cwd,sessionFile,sessionDir,agentDir:catalog.agentDir,trust,extensions,userResourceDirs,...selection},120000).catch(e=>{this.snapshot.status='error';this.snapshot.error=errorMessage(e);this.publish('snapshot',this.snapshot);});
   }
   publish(type:HostEvent['type'],data:unknown){const event:HostEvent={streamId:this.streamId,seq:++this.seq,runtimeId:this.id,type,data};this.snapshot.seq=this.seq;if(type==='snapshot')event.data={...this.snapshot};this.emit('event',event);return event;}
   initial():HostEvent{return{streamId:this.streamId,seq:this.seq,type:'snapshot',runtimeId:this.id,data:{...this.snapshot}};}
@@ -61,13 +61,13 @@ export class Runtime extends EventEmitter {
 }
 export class RuntimeManager {
   readonly runtimes=new Map<string,Runtime>();
-  constructor(readonly catalog:Catalog,readonly extensions:string[]=[]){}
+  constructor(readonly catalog:Catalog,readonly extensions:string[]=[],readonly userResourceDirs:string[]=[]){}
   async open(input:OpenSessionInput){
     let workspace=input.workspaceId?this.catalog.getWorkspace(input.workspaceId):undefined;let file:string|undefined;
     if(input.sessionRef){const preview=await this.catalog.preview(input.sessionRef);file=this.catalog.getPath(input.sessionRef);workspace=await this.catalog.open(preview.session.cwd);const existing=[...this.runtimes.values()].find(r=>r.snapshot.sessionRef===input.sessionRef);if(existing)return existing.snapshot;}
     assert(workspace,'WORKSPACE_REQUIRED','Choose a workspace first.');
     assert(this.runtimes.size<8,'RUNTIME_LIMIT','Release an unused session before opening another.');
-    const runtime=new Runtime(this.catalog,workspace.cwd,file,workspace.sessionDir,input.trust,this.extensions);this.runtimes.set(runtime.id,runtime);return runtime.snapshot;
+    const runtime=new Runtime(this.catalog,workspace.cwd,file,workspace.sessionDir,input.trust,this.extensions,this.userResourceDirs,{model:input.model,thinking:input.thinking});this.runtimes.set(runtime.id,runtime);return runtime.snapshot;
   }
   get(id:string){const runtime=this.runtimes.get(id);assert(runtime,'RUNTIME_NOT_FOUND','Runtime not found.',404);return runtime;}
   summaries():RuntimeSummary[]{return[...this.runtimes.values()].map(r=>({id:r.id,sessionId:r.snapshot.sessionId,cwd:r.snapshot.cwd,name:r.snapshot.name,streaming:r.snapshot.streaming,status:r.snapshot.status,sessionRef:r.snapshot.sessionRef}));}

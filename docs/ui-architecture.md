@@ -29,11 +29,25 @@ permissions, WebSocket tickets, static assets, and request deduplication.
 `catalog/` owns allowed host roots, cwd selection, recent folders, native history
 discovery, preview, and artifact browsing. History preview does not create an Agent.
 
+`resources/` indexes native user/project Skills and instruction files separately
+from runtime startup. Its admin-only API provides optimistic document writes,
+private backups, recovery, and native Skill registration. The resource manager
+preserves Pi context/system-prompt precedence and displays actual loaded paths
+from the worker when a session exists. See [resource management](resource-management.md).
+
+`configuration/` reads native settings/model metadata before session startup.
+It disables network/OAuth refresh and extension execution for that read, uses
+native global settings for explicitly saved defaults, and uses native credential
+storage for explicitly supplied API keys. Conversation-only startup choices are
+applied by the worker before it leaves the `starting` state.
+
 The UI-only state directory is separate from the shared native agent directory.
 It holds device-token hashes, the private owner connection key, host identity,
 and UI preferences. Neither state nor native credential directories are available
 through the file browser. Raw artifacts download as attachments with a restrictive
 content policy.
+Resource backups also use the private state directory and are available only
+through the validated resource-version routes, never the generic file browser.
 
 ## Runtime
 
@@ -75,6 +89,15 @@ and gray surfaces, a compact history sidebar, centered empty-state composer, and
 restrained controls. Conversation content takes precedence over decorative
 headings or promotional cards. Mobile uses the same controls with an overlay
 sidebar and full-width detail panels.
+
+Stable destinations separate conversations, projects, customization, running
+sessions, and settings. Global search opens projects, history, and actions.
+History pin/archive state and appearance preferences live in private UI state;
+rename appends native metadata. Draft text is scoped by host/workspace/session
+in the browser tab's sessionStorage. Unsent image bytes remain in memory. Leaving
+a resource editor with unsaved content requires a local discard/keep decision.
+See [workbench experience](workbench-experience.md) for the delivered flows and
+remaining product gaps.
 
 The responsive React workbench uses the same public client SDK as an external UI.
 The host streams native Pi events and periodic complete snapshots. A reconnect

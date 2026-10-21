@@ -57,10 +57,12 @@ stop();
 | --- | --- |
 | `host` | describe, preferences, savePreferences |
 | `workspaces` | browse, open, recent |
-| `sessions` | list, preview, open, snapshot, release, command |
+| `configuration` | describe (read), saveDefaults, setKey (admin) |
+| `sessions` | list, preview, rename, open, snapshot, release, command |
 | `execution` | submit, abort, setModel, setThinking |
 | `interactions` | respond |
 | `files` | list, read |
+| `resources` | list, read, save, createSkill, setEnabled, versions, restore (admin) |
 | `auth` | list status, setKey, login, logout |
 | `devices` | list, pair, revoke |
 
@@ -73,11 +75,46 @@ session.
 API-key/OAuth commands require administrator scope; ordinary execution requires
 operation scope; interactions require approval scope.
 
+`GET /configuration?workspaceId=...` uses native settings/model services without
+initializing an Agent. Provider network catalog refresh and OAuth refresh are
+disabled. It reports sanitized model metadata, configured credential status,
+and supported auth methods. Extension-only models/providers appear after a
+worker loads their extension. Reading configuration is not a provider
+connectivity test. `POST /configuration` saves native global model/thinking
+defaults; `POST /configuration/key` saves a new native API key. Both require
+administrator scope and never return existing or newly supplied secrets.
+
+`OpenSessionInput.model` and `.thinking` are optional conversation-only startup
+selections. Initialization remains `starting` until these selections finish.
+`SessionPreview.model` and `.thinking` describe the active history branch's last
+recorded choices. `RuntimeSnapshot.queue` optionally reports native steering
+and follow-up messages. Model/thinking commands persist defaults only with an
+explicit `persist: true` argument.
+
+`POST /sessions/:ref` renames a session through native metadata. Inactive
+history accepts a `modified` timestamp and rejects stale writes with
+`SESSION_EXTERNALLY_MODIFIED` (409). A UI-owned live session uses its existing
+worker. This is still best-effort change detection, not a cross-program lock.
+Pin/archive/favorite and appearance preferences use the private UI state;
+they do not modify native JSONL. No history deletion endpoint is exposed.
+
+Resource management works without opening an Agent. `GET /resources` identifies
+the workspace and optionally its current runtime. Native resource state in runtime
+snapshots reports loaded Skill and instruction paths; inventory discovery alone
+does not claim that resources are active. `POST /resources/skills` creates a native
+Skill, `/resources/:id` edits Markdown, `/enabled` updates native registration,
+and `/versions` / `/restore` support recovery. All resource routes require admin.
+Saves and restores require the document's revision; stale writes return
+`RESOURCE_CONFLICT` (409). The bridge accepts catalog-issued IDs, not arbitrary
+resource file paths. Details: [native resource management](resource-management.md).
+
 ## Authentication and transport
 
 All API paths begin `/api/v1`. `POST /connect` accepts an owner connection key or
 single-use five-minute pairing code, then creates a device. Browser sign-in sets
-an HttpOnly SameSite cookie; the SDK can also send its device bearer token.
+an HttpOnly SameSite cookie named for the persistent host identity; separate
+hosts on the same domain keep independent browser sessions. Legacy cookie names
+remain readable for migration. The SDK can also send its device bearer token.
 Existing native provider secrets are never returned.
 
 A WebSocket uses a 30-second single-use ticket obtained from

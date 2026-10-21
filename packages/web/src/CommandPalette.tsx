@@ -1,0 +1,13 @@
+import {useEffect, useRef, useState} from 'react';
+import Icon from './Icon';
+import {searchText} from './workbench-state';
+export interface PaletteAction {id:string; label:string; detail?:string; group:string; icon:string; run:()=>void}
+export default function CommandPalette({actions,onClose}:{actions:PaletteAction[];onClose:()=>void}){
+  const [query,setQuery]=useState('');const [selected,setSelected]=useState(0);const input=useRef<HTMLInputElement>(null);const list=useRef<HTMLDivElement>(null);
+  const filtered=actions.filter(action=>searchText(query,action.label+' '+(action.detail??'')+' '+action.group)).slice(0,50);
+  useEffect(()=>{const previous=document.activeElement as HTMLElement;input.current?.focus();return()=>previous?.focus();},[]);
+  useEffect(()=>{setSelected(0);},[query]);
+  useEffect(()=>{list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});},[selected]);
+  const run=(action?:PaletteAction)=>{if(action){onClose();action.run();}};
+  return <div className="palette-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}} onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();onClose();}if(e.key==='ArrowDown'){e.preventDefault();setSelected(i=>Math.min(filtered.length-1,i+1));}if(e.key==='ArrowUp'){e.preventDefault();setSelected(i=>Math.max(0,i-1));}if(e.key==='Enter'){e.preventDefault();run(filtered[selected]);}if(e.key==='Tab'){e.preventDefault();input.current?.focus();}}}><section role="dialog" aria-modal="true" aria-label="搜索与快速跳转" className="command-palette"><div className="palette-input"><Icon name="search" size={20}/><input ref={input} value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索会话、项目，或输入操作…" aria-label="搜索会话、项目和操作" aria-controls="palette-results" aria-activedescendant={filtered[selected]?'palette-'+filtered[selected].id:undefined}/><button onClick={onClose} aria-label="关闭快速跳转"><kbd>Esc</kbd></button></div><div ref={list} id="palette-results" role="listbox" className="palette-results">{filtered.map((action,index)=><div key={action.id}>{(index===0||action.group!==filtered[index-1].group)&&<h3>{action.group}</h3>}<button id={'palette-'+action.id} role="option" aria-selected={index===selected} onMouseEnter={()=>setSelected(index)} onClick={()=>run(action)}><Icon name={action.icon} size={17}/><span><strong>{action.label}</strong>{action.detail&&<small>{action.detail}</small>}</span>{index===selected&&<Icon name="return" size={13}/>}</button></div>)}{!filtered.length&&<p className="palette-empty">没有找到匹配项</p>}</div><footer><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span>会话和文件位于当前主机</span></footer></section></div>;
+}

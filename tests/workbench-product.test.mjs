@@ -1,0 +1,90 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {SessionManager} from '@earendil-works/pi-coding-agent';
+import {createWorkbenchClient} from '../packages/sdk/dist/index.js';
+import {tsImport} from 'tsx/esm/api';
+import {fixture,ready,waitFor} from './helpers.mjs';
+
+test('browser cookies isolate local host instances while keeping existing browser connections compatible', async t=>{
+  const a=await fixture();t.after(()=>a.close());const b=await fixture();t.after(()=>b.close());
+  async function connect(host){const response=await fetch(host.url+'/api/v1/connect',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({credential:host.auth.bootstrap,name:'Cookie verification'})});assert.equal(response.status,200);const cookie=response.headers.get('set-cookie');assert.match(cookie,/HttpOnly; SameSite=Strict/);return cookie.split(';')[0];}
+  const first=await connect(a.host);const second=await connect(b.host);
+  assert.notEqual(first.split('=')[0],second.split('=')[0],'cookies share a domain but must use distinct host names');
+  const cookies=first+'; '+second+'; pi_webui=another-old-host-token';
+  for(const host of [a.host,b.host]){const response=await fetch(host.url+'/api/v1/host',{headers:{cookie:cookies}});assert.equal(response.status,200);assert.equal((await response.json()).hostId,host.auth.hostId);}
+  const legacy='pi_webui='+first.split('=')[1];assert.equal((await fetch(a.host.url+'/api/v1/host',{headers:{cookie:legacy}})).status,200,'existing browser cookies still authenticate');
+  const logout=await fetch(a.host.url+'/api/v1/logout',{method:'POST',headers:{cookie:cookies,'content-type':'application/json'},body:'{}'});
+  assert.equal(logout.status,200);assert.ok(logout.headers.get('set-cookie').startsWith(first.split('=')[0]+'=;'));
+  assert.equal((await fetch(a.host.url+'/api/v1/host',{headers:{cookie:cookies}})).status,401);
+  assert.equal((await fetch(b.host.url+'/api/v1/host',{headers:{cookie:cookies}})).status,200,'logout does not disconnect the other host');
+});
+
+test('settings and model defaults work before an Agent, launch selections stay session-local', {timeout:60000}, async t=>{
+  const f=await fixture();t.after(()=>f.close());
+  const path=join(f.agentDir,'settings.json');const before=await readFile(path,'utf8');
+  const configuration=await f.client.configuration.describe(f.workspace.id);
+  assert.equal(f.host.runtimes.runtimes.size,0);
+  assert.equal(configuration.defaultModel,'webui-test/faux-1');
+  assert.ok(configuration.models.some(model=>model.provider==='anthropic'));
+  assert.equal(await readFile(path,'utf8'),before,'reading settings must not rewrite native configuration');
+  const saved=await f.client.configuration.saveDefaults(f.workspace.id,{model:'webui-test/faux-1',thinking:'high'});
+  assert.equal(saved.thinking,'high');
+  assert.deepEqual(JSON.parse(await readFile(path,'utf8')).compaction,{enabled:false});
+  const withKey=await f.client.configuration.setKey(f.workspace.id,'anthropic','isolated-product-verification-key');
+  assert.equal(f.host.runtimes.runtimes.size,0,'saving an API key must not create an Agent');
+  assert.ok(withKey.providers.find(provider=>provider.id==='anthropic').configured);
+  assert.ok(!JSON.stringify(withKey).includes('isolated-product-verification-key'));
+  assert.equal(JSON.parse(await readFile(join(f.agentDir,'auth.json'),'utf8')).anthropic.type,'api_key');
+  const runtime=await ready(f,{workspaceId:f.workspace.id,model:'webui-test/faux-1',thinking:'low'});
+  assert.equal(runtime.model,'webui-test/faux-1');assert.equal(runtime.thinking,'low');
+  assert.equal(JSON.parse(await readFile(path,'utf8')).defaultThinkingLevel,'high','conversation selection must not replace shared defaults');
+  const pairing=await f.client.devices.pair(['read']);const viewer=createWorkbenchClient({baseUrl:f.host.url});await viewer.connect(pairing.code);
+  assert.ok((await viewer.configuration.describe(f.workspace.id)).models.length);
+  await assert.rejects(viewer.configuration.saveDefaults(f.workspace.id,{thinking:'off'}),error=>error.code==='FORBIDDEN');
+  await assert.rejects(viewer.configuration.setKey(f.workspace.id,'anthropic','blocked'),error=>error.code==='FORBIDDEN');
+  await assert.rejects(f.client.configuration.saveDefaults(f.workspace.id,{model:'invalid\nmodel'}),error=>error.code==='INVALID_MODEL');
+  await assert.rejects(f.client.configuration.saveDefaults(f.workspace.id,{model:'anthropic/test',thinking:'unknown'}),error=>error.code==='INVALID_THINKING');
+  assert.equal((await f.client.configuration.describe(f.workspace.id)).defaultModel,'webui-test/faux-1','invalid input must not partially replace model defaults');
+});
+
+test('rename uses native session metadata; pin/archive preferences preserve the history file', {timeout:60000}, async t=>{
+  const f=await fixture();t.after(()=>f.close());
+  const runtime=await ready(f);await f.client.execution.submit({runtimeId:runtime.id,text:'A shared conversation'});
+  await waitFor(()=>f.client.sessions.snapshot(runtime.id),state=>!state.streaming&&state.messages.some(message=>message.role==='assistant'),'offline response');
+  const [session]=await f.client.sessions.list(f.workspace.id);const nativeId=session.id;
+  await f.client.sessions.rename(session.ref,'Renamed while live',session.modified);
+  assert.equal((await f.client.sessions.snapshot(runtime.id)).name,'Renamed while live');
+  await f.client.sessions.release(runtime.id);
+  const latest=await f.client.sessions.preview(session.ref);
+  assert.equal(latest.model,'webui-test/faux-1','history preview restores the saved model before creating an Agent');
+  const renamed=await f.client.sessions.rename(session.ref,'Renamed from history',latest.session.modified);
+  assert.equal(renamed.id,nativeId);assert.equal(f.host.runtimes.runtimes.size,0);
+  assert.equal(SessionManager.open(f.host.catalog.getPath(session.ref)).getSessionName(),'Renamed from history');
+  const history=await readFile(f.host.catalog.getPath(session.ref),'utf8');
+  await f.client.host.savePreferences({pinnedSessions:[session.ref],archivedSessions:[],theme:'light'});
+  await f.client.host.savePreferences({pinnedSessions:[],archivedSessions:[session.ref]});
+  assert.deepEqual((await f.client.host.preferences()).settings.archivedSessions,[session.ref]);
+  assert.equal(await readFile(f.host.catalog.getPath(session.ref),'utf8'),history,'UI organization must not rewrite native history');
+  await assert.rejects(f.client.sessions.rename(session.ref,'stale edit','1900-01-01T00:00:00.000Z'),error=>error.code==='SESSION_EXTERNALLY_MODIFIED');
+  await assert.rejects(f.client.sessions.rename(session.ref,' '),error=>error.code==='INVALID_NAME');
+  assert.equal((await f.client.sessions.preview(session.ref)).session.messageCount,latest.session.messageCount);
+});
+
+test('sidebar organization and draft persistence isolate conversations without persisting image bytes', async()=>{
+  const {preferencesFrom,organizeSession,sessionGroups,updateDraft,serializeDrafts,restoreDrafts}=await tsImport('../packages/web/src/workbench-state.ts',import.meta.url);
+  const preferences=preferencesFrom({theme:'unknown',pinnedSessions:['old','old'],archivedSessions:['today'],favoriteModels:['model',12]});
+  assert.equal(preferences.theme,'light');assert.deepEqual(preferences.favoriteModels,['model']);
+  const sessions=[{ref:'old',modified:'2026-10-01T12:00:00',name:'Pinned'},{ref:'today',modified:'2026-10-20T10:00:00',name:'Archived'},{ref:'yesterday',modified:'2026-10-19T12:00:00',name:'Recent'}];
+  const groups=sessionGroups(sessions,preferences,false,new Date('2026-10-20T12:00:00'));
+  assert.deepEqual(groups.map(group=>[group.label,group.items.map(item=>item.ref)]),[['置顶',['old']],['昨天',['yesterday']]]);
+  assert.deepEqual(sessionGroups(sessions,preferences,true,new Date('2026-10-20T12:00:00'))[0].items.map(item=>item.ref),['today']);
+  const archived=organizeSession(preferences,'old','archive');assert.ok(!archived.pinnedSessions.includes('old'));assert.ok(archived.archivedSessions.includes('old'));
+  let drafts=updateDraft({},'project-a:session-a',{text:'First unfinished task',attachments:[{name:'image.png',mimeType:'image/png',data:'private-image-bytes'}]});
+  drafts=updateDraft(drafts,'project-b:new',{text:'A separate draft'});
+  const restored=restoreDrafts(serializeDrafts(drafts));
+  assert.equal(restored['project-a:session-a'].text,'First unfinished task');assert.equal(restored['project-b:new'].text,'A separate draft');
+  assert.deepEqual(restored['project-a:session-a'].attachments,[]);assert.ok(!serializeDrafts(drafts).includes('private-image-bytes'));
+  assert.deepEqual(restoreDrafts('invalid'),{});
+});
