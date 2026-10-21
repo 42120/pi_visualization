@@ -1,5 +1,5 @@
 name: pi-desktop-dev
-description: Development conventions and standards for the Pi Desktop project
+description: Maintain the retained Electron main, preload and renderer code under electron/ and src/. Use this legacy guide for IPC and desktop conventions, not the current packages/ npm application.
 model: L1
 triggers:
   - action:

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pi WebUI Development"
+  short_description: "Develop the Pi npm host, SDK and browser workbench"
+  default_prompt: "Use $pi-webui-development to implement and verify a scoped change in this Pi WebUI repository."

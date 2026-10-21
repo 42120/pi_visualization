@@ -1,6 +1,6 @@
 ---
 name: pi-desktop-workflow
-description: Common development, build, and packaging workflows for Pi Desktop
+description: Use the retained Electron development, build, IPC and installer workflows when explicitly working on legacy desktop sources. Current npm workbench workflows are in the repository guide.
 model_tier: L1
 skill_tier: functional
 version: 1.0.0
@@ -8,6 +8,11 @@ status: active
 ---
 
 # Pi Desktop — Workflows
+
+> Legacy Electron scope. Apply this guide only to retained `electron/` and
+> `src/` code. For current `packages/` work, use the repository-root `AGENTS.md`
+> and `skills/pi-webui-development/SKILL.md`. Historical commands below are not
+> active root npm scripts.
 
 > **Functional-tier skill**: Delegate L0 sub-tasks (file lookup, version check, grep) to Haiku.
 

@@ -1,6 +1,6 @@
 ---
 name: pi-desktop-code-map
-description: Quick codebase navigation for Pi Desktop — file locations, layer mapping, and lookup tables
+description: Locate files and IPC routes in the retained Electron implementation under electron/ and src/. This legacy guide does not cover the current npm workbench under packages/.
 model_tier: L0
 skill_tier: atomic
 version: 1.0.0
@@ -8,6 +8,11 @@ status: active
 ---
 
 # Pi Desktop — Code Map
+
+> Legacy Electron scope. Apply this guide only to retained `electron/` and
+> `src/` code. For current `packages/` work, use the repository-root `AGENTS.md`
+> and `skills/pi-webui-development/SKILL.md`. Historical commands below are not
+> active root npm scripts.
 
 > **L0 skill**: Must delegate lookup queries to Haiku. Do not execute file searches with main model.
 

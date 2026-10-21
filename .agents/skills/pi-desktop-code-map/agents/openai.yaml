@@ -1,5 +1,5 @@
 name: pi-desktop-code-map
-description: Quick codebase navigation for Pi Desktop project
+description: Locate files and IPC routes in the retained Electron implementation under electron/ and src/. This legacy guide does not cover the current npm workbench under packages/.
 model: L0
 triggers:
   - action:

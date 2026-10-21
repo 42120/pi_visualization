@@ -1,6 +1,6 @@
 ---
 name: pi-desktop-change-model
-description: Structured change management and impact analysis for Pi Desktop
+description: Assess changes across the retained Electron main, preload and renderer boundary. This legacy change guide does not describe the current npm host, client SDK and browser workbench.
 model_tier: L1
 skill_tier: functional
 version: 1.0.0
@@ -8,6 +8,11 @@ status: active
 ---
 
 # Pi Desktop — Change Model
+
+> Legacy Electron scope. Apply this guide only to retained `electron/` and
+> `src/` code. For current `packages/` work, use the repository-root `AGENTS.md`
+> and `skills/pi-webui-development/SKILL.md`. Historical commands below are not
+> active root npm scripts.
 
 ## Purpose
 

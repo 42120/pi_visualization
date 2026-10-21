@@ -1,6 +1,6 @@
 ---
 name: pi-desktop-dev
-description: Development conventions for Pi Desktop — Electron + React + TypeScript project
+description: Maintain the retained Electron main, preload and renderer code under electron/ and src/. Use this legacy guide for IPC and desktop conventions, not the current packages/ npm application.
 model_tier: L1
 skill_tier: atomic
 version: 1.0.0
@@ -8,6 +8,11 @@ status: active
 ---
 
 # Pi Desktop — Development Standards
+
+> Legacy Electron scope. Apply this guide only to retained `electron/` and
+> `src/` code. For current `packages/` work, use the repository-root `AGENTS.md`
+> and `skills/pi-webui-development/SKILL.md`. Historical commands below are not
+> active root npm scripts.
 
 ## Tech Stack
 

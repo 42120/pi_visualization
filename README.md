@@ -8,6 +8,10 @@ The application is implemented in `packages/`. The earlier Electron sources in
 `src/` and `electron/` remain as reference; their original manifests and README
 are saved in `legacy/`. The new build does not use Electron.
 
+For a version walkthrough, start with the [current version](docs/current-version.md)
+and [documentation map](docs/README.md). Contributors and coding agents should
+use [AGENTS.md](AGENTS.md); `pi-desktop-*` guides apply to retained Electron code.
+
 ## Development
 
 Use Node.js 22.19+ (24 LTS recommended) and npm.
@@ -151,6 +155,8 @@ offline Pi provider. They do not call a paid provider or modify the user's CLI
 configuration. The optional suite check loads an existing extension directory.
 
 - [Architecture](docs/ui-architecture.md)
+- [Current version and capability status](docs/current-version.md)
+- [Documentation map](docs/README.md)
 - [SDK and bridge contract](docs/sdk-contract.md)
 - [Native resource management](docs/resource-management.md)
 - [Workbench experience](docs/workbench-experience.md)

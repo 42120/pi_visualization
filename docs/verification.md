@@ -208,3 +208,28 @@ mobile execution-control overflow, native input placeholder semantics, and the
 false disconnect status caused by an intentional subscription teardown. These
 checks did not publish npm packages, install globally, or expose the host remotely.
 GitHub repository synchronization is separate from npm publication.
+
+## Repository guide review
+
+The repository was synchronized with `origin/main` at `8e0a919` before the
+documentation review. No newer upstream commits were present. The active npm
+layout, capability status, storage ownership, maintenance seams and planned work
+are summarized in [current-version.md](current-version.md).
+
+This pass added a repository guide and document/skill indexes, updated the Claude
+entry point, scoped retained Electron guides, and added the current npm project
+skill. `skills/` and `.agents/skills/` retain matching copies. It did not change
+application source, dependencies, package versions or native user data.
+
+Checks completed for this pass:
+
+- `npm run build`: SDK/app TypeScript builds, web typecheck and Vite assets passed.
+- Standard skill validation passed for the new npm guide and its discovery copy.
+- 41 local documentation links, five skill definitions and 11 matching files
+  across the five source/discovery skill pairs were checked.
+- `git diff --check` passed.
+
+The older skills retain their custom routing metadata and were checked for YAML
+validity and matching copies; the new guide uses standard frontmatter/UI metadata.
+The 12-test runtime and browser evidence above describes the application baseline;
+those flows were not rerun for this documentation-only change.

@@ -1,5 +1,10 @@
 # Pi Desktop 🖥️🤖
 
+> Historical Electron documentation. Use the
+> [current repository README](../README.md) and
+> [current-version map](../docs/current-version.md) for the npm application.
+> Commands and versions below describe retained desktop code.
+
 > **Pi Coding Agent 的可视化桌面操作系统**
 
 Pi Desktop 是一个基于 [Electron](https://www.electronjs.org/) + [React](https://react.dev/) + [TypeScript](https://www.typescriptlang.org/) 构建的桌面应用，为 [Pi Coding Agent](https://pi.dev) 提供图形化操作界面。

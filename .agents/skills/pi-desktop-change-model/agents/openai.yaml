@@ -1,5 +1,5 @@
 name: pi-desktop-change-model
-description: Structured change management and impact analysis for Pi Desktop
+description: Assess changes across the retained Electron main, preload and renderer boundary. This legacy change guide does not describe the current npm host, client SDK and browser workbench.
 model: L1
 triggers:
   - action:

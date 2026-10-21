@@ -1,5 +1,5 @@
 name: pi-desktop-workflow
-description: Common development, build, IPC, and packaging workflows for Pi Desktop
+description: Use the retained Electron development, build, IPC and installer workflows when explicitly working on legacy desktop sources. Current npm workbench workflows are in the repository guide.
 model: L1
 triggers:
   - action:
