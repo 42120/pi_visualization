@@ -1,16 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { TranscriptMessage, ContentBlock } from '@pi-webui/sdk';
 import Icon from './Icon';
 import { formatTokens } from './format';
 
-export function Markdown({ text }: { text: string }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-    a: ({ children, ...props }) => <a {...props} target="_blank" rel="noreferrer noopener">{children}</a>,
-    pre: ({ children }) => <div className="code-block"><div className="code-bar"><span>代码</span><button title="复制代码" onClick={event => { const text = event.currentTarget.parentElement?.nextElementSibling?.textContent; if (text) void navigator.clipboard.writeText(text); }}><Icon name="copy" size={13} />复制</button></div><pre>{children}</pre></div>,
-  }}>{text}</ReactMarkdown>;
-}
+const markdownComponents = {
+  a: ({ children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props} target="_blank" rel="noreferrer noopener">{children}</a>,
+  pre: ({ children }: React.HTMLAttributes<HTMLPreElement>) => <div className="code-block"><div className="code-bar"><span>代码</span><button title="复制代码" onClick={event => { const text = event.currentTarget.parentElement?.nextElementSibling?.textContent; if (text) void navigator.clipboard.writeText(text); }}><Icon name="copy" size={13} />复制</button></div><pre>{children}</pre></div>,
+};
+
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{text}</ReactMarkdown>;
+});
+
 function Block({ block }: { block: ContentBlock }) {
   if (block.type === 'text') return <Markdown text={block.text ?? ''} />;
   if (block.type === 'thinking') return <details className="thinking"><summary><span className="thinking-dot" />思考过程</summary><div><Markdown text={block.thinking ?? ''} /></div></details>;
@@ -114,7 +117,7 @@ function taskUsage(messages: TranscriptMessage[]): TaskUsage | undefined {
   const wallMs = start !== undefined && end !== undefined && end > start ? end - start : modelMs;
   return { input, output, cacheRead, cacheWrite, total, cost, calls, toolCalls, modelMs, wallMs };
 }
-function TaskUsageFooter({ task, canAct, regenerateEntryId, forkEntryId, onRegenerate, onFork }: {
+const TaskUsageFooter = memo(function TaskUsageFooter({ task, canAct, regenerateEntryId, forkEntryId, onRegenerate, onFork }: {
   task: TaskUsage; canAct?: boolean; regenerateEntryId?: string; forkEntryId?: string;
   onRegenerate?: (entryId: string) => void; onFork?: (entryId: string) => void;
 }) {
@@ -144,7 +147,8 @@ function TaskUsageFooter({ task, canAct, regenerateEntryId, forkEntryId, onRegen
     </div>}
     <div className="message-usage-values"><span className="message-usage-label">本次任务</span>{parts.map((part, i) => <span key={i}>{part}</span>)}</div>
   </div>;
-}
+});
+
 function messageText(message: TranscriptMessage) {
   return typeof message.content === 'string' ? message.content : (message.content ?? []).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n');
 }
@@ -157,9 +161,27 @@ function ToolResultBody({ message }: { message: TranscriptMessage }) {
   </div>;
 }
 function ToolResultDetails({ message }: { message: TranscriptMessage }) {
-  return <div className={`tool-result ${message.isError ? 'tool-error' : ''}`}><details><summary><Icon name={message.isError ? 'warning' : 'check'} size={14} /><strong>{message.toolName ?? '工具结果'}</strong><span>{message.isError ? '执行失败' : '已完成'}</span><Icon name="down" size={13} /></summary><div className="tool-output">{typeof message.content === 'string' ? <pre>{message.content}</pre> : (message.content ?? []).map((block, i) => block.type === 'image' ? <Block key={i} block={block} /> : <pre key={i}>{block.text ?? JSON.stringify(block)}</pre>)}</div></details></div>;
+  const isUserBash = Boolean(message.bashCommand);
+  const statusBadge = isUserBash
+    ? (message.cancelled ? '已取消' : message.exitCode === 0 ? 'exit 0' : `exit ${message.exitCode ?? '?'}`)
+    : (message.isError ? '执行失败' : '已完成');
+  return <div className={`tool-result ${message.isError ? 'tool-error' : ''} ${isUserBash ? 'user-bash-result' : ''}`}>
+    <details open={isUserBash}>
+      <summary>
+        <Icon name={isUserBash ? 'terminal' : message.isError ? 'warning' : 'check'} size={14} />
+        <strong>{isUserBash ? `! ${message.bashCommand}` : (message.toolName ?? '工具结果')}</strong>
+        {message.excludeFromContext && <span className="bash-context-badge">未写入上下文</span>}
+        <span>{statusBadge}</span>
+        <Icon name="down" size={13} />
+      </summary>
+      <div className="tool-output">
+        {typeof message.content === 'string' ? <pre>{message.content}</pre> : (message.content ?? []).map((block, i) => block.type === 'image' ? <Block key={i} block={block} /> : <pre key={i}>{block.text ?? JSON.stringify(block)}</pre>)}
+        {(message.truncated || message.fullOutputError || message.fullOutputPath) && <p className="muted bash-truncation-note">{message.fullOutputError ? `输出已截断（完整输出保存失败：${message.fullOutputError}）` : message.fullOutputPath ? `输出已截断，完整日志：${message.fullOutputPath}` : '输出已截断'}</p>}
+      </div>
+    </details>
+  </div>;
 }
-function ToolCallRows({ calls, streaming }: { calls: ToolCallItem[]; streaming?: boolean }) {
+const ToolCallRows = memo(function ToolCallRows({ calls, streaming }: { calls: ToolCallItem[]; streaming?: boolean }) {
   return <div className="tool-call-list">
     {calls.map((call, i) => {
       const result = call.result;
@@ -181,11 +203,11 @@ function ToolCallRows({ calls, streaming }: { calls: ToolCallItem[]; streaming?:
       </details>;
     })}
   </div>;
-}
+});
 
 // One agent turn's intermediate loops (thinking + tool calls + results) fold
 // into a single area. The final assistant text stays outside the group.
-function AgentLoops({ messages, results, streaming }: { messages: TranscriptMessage[]; results: Map<string, TranscriptMessage>; streaming?: boolean }) {
+const AgentLoops = memo(function AgentLoops({ messages, results, streaming }: { messages: TranscriptMessage[]; results: Map<string, TranscriptMessage>; streaming?: boolean }) {
   const loops: AgentLoop[] = messages.filter(message => message.role === 'assistant').map(message => ({ message, calls: callsOf(message, results) }));
   const calls = loops.flatMap(loop => loop.calls);
   const callIds = new Set(calls.map(call => call.block.id).filter(Boolean).map(String));
@@ -222,19 +244,20 @@ function AgentLoops({ messages, results, streaming }: { messages: TranscriptMess
       {orphanResults.map((message, i) => <ToolResultDetails key={String(message.entryId ?? `orphan-${i}`)} message={message} />)}
     </div>
   </details>;
-}
+});
 
-export function Message({ message, tail, task, canAct, regenerateEntryId, forkEntryId, onRegenerate, onFork, onEdit }: {
+export const Message = memo(function Message({ message, tail, task, canAct, regenerateEntryId, forkEntryId, onRegenerate, onFork, onEdit }: {
   message: TranscriptMessage; tail?: boolean; task?: TaskUsage; canAct?: boolean; regenerateEntryId?: string; forkEntryId?: string;
   onRegenerate?: (entryId: string) => void; onFork?: (entryId: string) => void; onEdit?: (entryId: string, text: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [copied, setCopied] = useState(false);
   message = {...message, content: message.content ?? []};
   const isUser = message.role === 'user';
   const isTool = message.role === 'toolResult' || message.role === 'tool';
   if (isTool) return <ToolResultDetails message={message} />;
-  if (message.role === 'system') return <details className="system-message"><summary><Icon name="branch" size={14} />上下文检查点</summary><Markdown text={typeof message.content === 'string' ? message.content : JSON.stringify(message.content)} /></details>;
+  if (message.role === 'system') return <details className="system-message"><summary><Icon name="branch" size={14} />{message.customType === 'branch_summary' ? '分支摘要' : '上下文检查点'}</summary><Markdown text={typeof message.content === 'string' ? message.content : JSON.stringify(message.content)} /></details>;
   const editable = Boolean(canAct && isUser && message.entryId && onEdit && !tail);
   const startEdit = () => { setDraft(messageText(message)); setEditing(true); };
   const cancelEdit = () => { setEditing(false); setDraft(''); };
@@ -243,9 +266,14 @@ export function Message({ message, tail, task, canAct, regenerateEntryId, forkEn
     onEdit(String(message.entryId), draft.trim());
     setEditing(false);
   };
+  const copyMessage = () => {
+    const text = messageText(message);
+    if (!text) return;
+    void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); });
+  };
   return <article className={`message ${isUser ? 'user-message' : 'assistant-message'}`}>
     <div className={`avatar ${isUser ? 'user-avatar' : ''}`}>{isUser ? '你' : 'π'}</div>
-    <div className="message-body"><div className="message-label"><strong>{isUser ? '你' : message.customType ?? 'Pi'}</strong>{message.timestamp && <time>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}{editable && !editing && <button type="button" className="message-edit" title="编辑消息并创建新分支" onClick={startEdit}>编辑</button>}</div>
+    <div className="message-body"><div className="message-label"><strong>{isUser ? '你' : message.customType ?? 'Pi'}</strong>{message.timestamp && <time>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}{editable && !editing && <button type="button" className="message-edit" title="编辑消息并创建新分支" onClick={startEdit}>编辑</button>}{!isUser && !tail && messageText(message) && <button type="button" className="message-edit" title="复制回复内容" onClick={copyMessage}>{copied ? '已复制' : '复制'}</button>}</div>
       {editing ? <div className="message-edit-box">
         <textarea className="message-edit-area" value={draft} onChange={event => setDraft(event.target.value)} rows={Math.min(12, Math.max(3, draft.split('\n').length))} autoFocus aria-label="编辑消息" />
         <div className="message-edit-actions"><span>保存后会创建新分支，原消息保留。</span><button type="button" className="secondary small" onClick={cancelEdit}>取消</button><button type="button" className="primary small" disabled={!draft.trim()} onClick={saveEdit}>保存并重发</button></div>
@@ -253,53 +281,56 @@ export function Message({ message, tail, task, canAct, regenerateEntryId, forkEn
       {!isUser && message.role === 'assistant' && !tail && task && <TaskUsageFooter task={task} canAct={canAct} regenerateEntryId={regenerateEntryId} forkEntryId={forkEntryId} onRegenerate={onRegenerate} onFork={onFork} />}
     </div>
   </article>;
-}
+});
 
 export default function Transcript({ messages, streaming, canAct, onRegenerate, onEdit, onFork }: {
   messages: TranscriptMessage[]; streaming?: boolean; canAct?: boolean;
   onRegenerate?: (entryId: string) => void; onEdit?: (entryId: string, text: string) => void; onFork?: (entryId: string) => void;
 }) {
   const [limit, setLimit] = useState(100);
-  const shown = messages.slice(-limit);
-  const activeAssistant = shown.findLastIndex(message => message.role === 'assistant');
-  const activeMessage = activeAssistant >= 0 ? shown[activeAssistant] : undefined;
-  const results = new Map<string, TranscriptMessage>();
-  for (const message of shown) if (message.role === 'toolResult' && message.toolCallId) results.set(String(message.toolCallId), message);
+  const shown = useMemo(() => messages.slice(-limit), [messages, limit]);
+  const { items, results } = useMemo(() => {
+    const activeAssistant = shown.findLastIndex(message => message.role === 'assistant');
+    const activeMessage = activeAssistant >= 0 ? shown[activeAssistant] : undefined;
+    const toolResults = new Map<string, TranscriptMessage>();
+    for (const message of shown) if (message.role === 'toolResult' && message.toolCallId) toolResults.set(String(message.toolCallId), message);
 
-  type Item = { kind: 'group'; messages: TranscriptMessage[]; active: boolean } | { kind: 'message'; message: TranscriptMessage; active: boolean; task?: TaskUsage; regenerateEntryId?: string; forkEntryId?: string };
-  const items: Item[] = [];
-  let turn: TranscriptMessage[] = [];
-  let lastUserEntryId: string | undefined;
-  const flushTurn = () => {
-    if (!turn.length) return;
-    const turnActive = Boolean(activeMessage && turn.includes(activeMessage));
-    let finalIndex = -1;
-    for (let i = turn.length - 1; i >= 0; i--) if (turn[i].role === 'assistant') { finalIndex = i; break; }
-    let visible: TranscriptMessage | undefined;
-    let finalIsActive = false;
-    let fold: TranscriptMessage[] = [...turn];
-    if (finalIndex >= 0) {
-      const final = turn[finalIndex];
-      const hasCalls = Array.isArray(final.content) && final.content.some(block => block.type === 'toolCall');
-      if (!hasCalls) {
-        const output = withoutThinking(final);
-        if (!output.empty || output.message.errorMessage || output.message.stopReason === 'aborted') visible = output.message;
-        fold = turn.map((message, index) => index === finalIndex ? thinkingOnly(message) : message).filter((message): message is TranscriptMessage => Boolean(message));
-        finalIsActive = final === activeMessage;
+    type Item = { kind: 'group'; messages: TranscriptMessage[]; active: boolean } | { kind: 'message'; message: TranscriptMessage; active: boolean; task?: TaskUsage; regenerateEntryId?: string; forkEntryId?: string };
+    const built: Item[] = [];
+    let turn: TranscriptMessage[] = [];
+    let lastUserEntryId: string | undefined;
+    const flushTurn = () => {
+      if (!turn.length) return;
+      const turnActive = Boolean(activeMessage && turn.includes(activeMessage));
+      let finalIndex = -1;
+      for (let i = turn.length - 1; i >= 0; i--) if (turn[i].role === 'assistant') { finalIndex = i; break; }
+      let visible: TranscriptMessage | undefined;
+      let finalIsActive = false;
+      let fold: TranscriptMessage[] = [...turn];
+      if (finalIndex >= 0) {
+        const final = turn[finalIndex];
+        const hasCalls = Array.isArray(final.content) && final.content.some(block => block.type === 'toolCall');
+        if (!hasCalls) {
+          const output = withoutThinking(final);
+          if (!output.empty || output.message.errorMessage || output.message.stopReason === 'aborted') visible = output.message;
+          fold = turn.map((message, index) => index === finalIndex ? thinkingOnly(message) : message).filter((message): message is TranscriptMessage => Boolean(message));
+          finalIsActive = final === activeMessage;
+        }
       }
+      if (fold.length && fold.some(message => message.role === 'assistant')) built.push({ kind: 'group', messages: fold, active: turnActive });
+      else for (const message of fold) built.push({ kind: 'message', message, active: false });
+      if (visible) built.push({ kind: 'message', message: visible, active: finalIsActive, task: taskUsage(turn), regenerateEntryId: lastUserEntryId, forkEntryId: visible.entryId ? String(visible.entryId) : undefined });
+      turn = [];
+    };
+    for (const message of shown) {
+      if (message.role === 'assistant' || message.role === 'toolResult') { turn.push(message); continue; }
+      flushTurn();
+      built.push({ kind: 'message', message, active: false });
+      if (message.role === 'user' && message.entryId) lastUserEntryId = String(message.entryId);
     }
-    if (fold.length && fold.some(message => message.role === 'assistant')) items.push({ kind: 'group', messages: fold, active: turnActive });
-    else for (const message of fold) items.push({ kind: 'message', message, active: false });
-    if (visible) items.push({ kind: 'message', message: visible, active: finalIsActive, task: taskUsage(turn), regenerateEntryId: lastUserEntryId, forkEntryId: visible.entryId ? String(visible.entryId) : undefined });
-    turn = [];
-  };
-  for (const message of shown) {
-    if (message.role === 'assistant' || message.role === 'toolResult') { turn.push(message); continue; }
     flushTurn();
-    items.push({ kind: 'message', message, active: false });
-    if (message.role === 'user' && message.entryId) lastUserEntryId = String(message.entryId);
-  }
-  flushTurn();
+    return { items: built, results: toolResults };
+  }, [shown]);
 
   return <div className="transcript-inner">{messages.length > limit && <button className="load-older" onClick={() => setLimit(limit + 100)}>显示更早的 {Math.min(messages.length - limit, 100)} 条记录</button>}{items.map((item, i) => item.kind === 'group'
     ? <AgentLoops key={`group:${String(item.messages[0].entryId ?? i)}`} messages={item.messages} results={results} streaming={streaming && item.active} />

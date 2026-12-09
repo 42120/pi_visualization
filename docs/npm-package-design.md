@@ -19,7 +19,7 @@ src/, electron/              retained legacy source, excluded from new build
 docs/                        current architecture and contract
 ```
 
-The app depends on the official Pi SDK 1.3.0, the matching client SDK version, and
+The app depends on the official Pi SDK 1.8.0, the matching client SDK version, and
 `ws`. Its tarball includes `dist/cli.js`, server/catalog/runtime JavaScript,
 TypeScript declarations, and `dist/public/` compiled assets. The WebUI workspace
 is not a runtime dependency and consumers do not need Vite or Electron.

@@ -1,7 +1,7 @@
 # Pi WebUI
 
 An independent npm application for Pi: a Node.js host and a responsive browser
-workbench using the official Pi 1.3.0 SDK. The regular `pi` CLI and this application
+workbench using the official Pi 1.8.0 SDK. The regular `pi` CLI and this application
 run independently, sharing native configuration, extensions, and JSONL history.
 
 The application is implemented in `packages/`. The earlier Electron sources in

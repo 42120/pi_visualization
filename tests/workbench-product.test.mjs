@@ -29,8 +29,11 @@ test('settings and model defaults work before an Agent, launch selections stay s
   assert.equal(configuration.defaultModel,'webui-test/faux-1');
   assert.ok(configuration.models.some(model=>model.provider==='anthropic'));
   assert.equal(await readFile(path,'utf8'),before,'reading settings must not rewrite native configuration');
-  const saved=await f.client.configuration.saveDefaults(f.workspace.id,{model:'webui-test/faux-1',thinking:'high'});
+  const saved=await f.client.configuration.saveDefaults(f.workspace.id,{model:'webui-test/faux-1',thinking:'high',cacheWarming:'idle',transport:'auto',steeringMode:'all',notices:{cacheMisses:false}});
   assert.equal(saved.thinking,'high');
+  assert.equal(saved.cacheWarming,'idle');
+  assert.equal(saved.steeringMode,'all');
+  assert.equal(saved.notices.cacheMisses,false);
   assert.deepEqual(JSON.parse(await readFile(path,'utf8')).compaction,{enabled:false});
   const withKey=await f.client.configuration.setKey(f.workspace.id,'anthropic','isolated-product-verification-key');
   assert.equal(f.host.runtimes.runtimes.size,0,'saving an API key must not create an Agent');
@@ -73,9 +76,14 @@ test('rename uses native session metadata; pin/archive preferences preserve the 
 });
 
 test('sidebar organization and draft persistence isolate conversations without persisting image bytes', async()=>{
-  const {preferencesFrom,organizeSession,sessionGroups,updateDraft,serializeDrafts,restoreDrafts}=await tsImport('../packages/web/src/workbench-state.ts',import.meta.url);
-  const preferences=preferencesFrom({theme:'unknown',pinnedSessions:['old','old'],archivedSessions:['today'],favoriteModels:['model',12]});
+  const {preferencesFrom,organizeSession,sessionGroups,sortProjects,updateDraft,serializeDrafts,restoreDrafts}=await tsImport('../packages/web/src/workbench-state.ts',import.meta.url);
+  const preferences=preferencesFrom({theme:'unknown',pinnedSessions:['old','old'],archivedSessions:['today'],favoriteModels:['model',12],projectView:'list',projectSort:'name'});
   assert.equal(preferences.theme,'light');assert.deepEqual(preferences.favoriteModels,['model']);
+  assert.equal(preferences.projectView,'list');assert.equal(preferences.projectSort,'name');assert.equal(preferences.projectSortDir,'asc');
+  const sortedByName=sortProjects([{name:'Beta',cwd:'/b',lastModified:'2026-10-20T10:00:00Z'},{name:'alpha',cwd:'/a',lastModified:'2026-10-19T10:00:00Z'}],'name','asc');
+  assert.deepEqual(sortedByName.map(p=>p.name),['alpha','Beta']);
+  const sortedByTime=sortProjects([{name:'Beta',cwd:'/b',lastModified:'2026-10-20T10:00:00Z'},{name:'alpha',cwd:'/a',lastModified:'2026-10-19T10:00:00Z'},{name:'Idle',cwd:'/c',lastModified:'',recentOrder:0}],'recent','desc');
+  assert.deepEqual(sortedByTime.map(p=>p.name),['Beta','alpha','Idle']);
   const sessions=[{ref:'old',modified:'2026-10-01T12:00:00',name:'Pinned'},{ref:'today',modified:'2026-10-20T10:00:00',name:'Archived'},{ref:'yesterday',modified:'2026-10-19T12:00:00',name:'Recent'}];
   const groups=sessionGroups(sessions,preferences,false,new Date('2026-10-20T12:00:00'));
   assert.deepEqual(groups.map(group=>[group.label,group.items.map(item=>item.ref)]),[['置顶',['old']],['昨天',['yesterday']]]);

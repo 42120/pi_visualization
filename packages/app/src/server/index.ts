@@ -1,18 +1,19 @@
 import {createServer as createHttpServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {createServer as createHttpsServer} from 'node:https';
-import {readFileSync,existsSync,createReadStream} from 'node:fs';
+import {readFileSync,existsSync,createReadStream,unlinkSync} from 'node:fs';
 import {realpath} from 'node:fs/promises';
 import {homedir,hostname} from 'node:os';
 import {resolve,join,dirname,extname,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {WebSocketServer,WebSocket} from 'ws';
 import {VERSION} from '@earendil-works/pi-coding-agent';
-import type {Scope,Receipt,HostEvent,OpenSessionInput} from '@pi-webui/sdk/protocol';
+import type {Scope,Receipt,HostEvent,OpenSessionInput,ConfigurationSaveInput,HostNetworkConfig,HostNetworkStatus} from '@pi-webui/sdk/protocol';
 import {Catalog,inside} from '../catalog/index.js';
 import {RuntimeManager} from '../runtime/manager.js';
 import {Resources} from '../resources/index.js';
 import {Configuration} from '../configuration/index.js';
 import {Auth} from './auth.js';
+import {Store} from './store.js';
 import {ApiError,assert,errorMessage} from './errors.js';
 
 export interface StartServerOptions { cwd?:string; agentDir?:string; stateDir?:string; roots?:string[]; sessionDir?:string; historyLocations?:string[]; extensions?:string[]; userResourceDirs?:string[]; host?:string; port?:number; token?:string; allowedOrigins?:string[]; tls?:{cert:string;key:string}; allowInsecure?:boolean; publicDir?:string }
@@ -25,16 +26,19 @@ export async function startServer(options:StartServerOptions={}){
   const loopback=['127.0.0.1','::1','localhost'].includes(host);
   assert(loopback||options.tls||options.allowInsecure,'TLS_REQUIRED','Remote binding requires TLS, or explicit --allow-insecure for a private encrypted network.');
   const auth=new Auth(stateDir,options.token);
+  const hostStore=new Store<HostNetworkConfig>(stateDir,'host.json',{host,port:options.port??4317,allowInsecure:Boolean(options.allowInsecure),allowedOrigins:[...(options.allowedOrigins??[])],...(options.tls?{tlsCert:options.tls.cert,tlsKey:options.tls.key}:{})});
+  const liveAllowedOrigins=new Set(options.allowedOrigins??[]);
   const catalog=new Catalog(agentDir,[...new Set(roots)],cwd,stateDir,options.sessionDir,options.historyLocations);
   await catalog.open(cwd);
   const resources=new Resources(catalog,options.userResourceDirs);
-  const configuration=new Configuration(catalog);
-  const runtimes=new RuntimeManager(catalog,options.extensions?.map(p=>resolve(p))??[],resources.userDirs);
+  const resolvedExtensions=options.extensions?.map(p=>resolve(p))??[];
+  const configuration=new Configuration(catalog,resolvedExtensions);
+  const runtimes=new RuntimeManager(catalog,resolvedExtensions,resources.userDirs);
   const publicDir=resolve(options.publicDir??fileURLToPath(new URL('../public/',import.meta.url)));
   const journals=new Map<string,{signature:string;promise:Promise<Receipt>}>();
   const ws=new WebSocketServer({noServer:true,maxPayload:1024*1024});
   const wsDevices=new Map<WebSocket,string>();
-  function originAllowed(req:IncomingMessage){if(!req.headers.origin)return true;return req.headers.origin===(options.tls?'https:':'http:')+'//'+req.headers.host||(options.allowedOrigins??[]).includes(req.headers.origin);}
+  function originAllowed(req:IncomingMessage){if(!req.headers.origin)return true;return req.headers.origin===(options.tls?'https:':'http:')+'//'+req.headers.host||liveAllowedOrigins.has(req.headers.origin);}
   function json(res:ServerResponse,status:number,value:unknown){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(value));}
   async function body(req:IncomingMessage){let size=0;const buffers:Buffer[]=[];for await(const chunk of req){size+=chunk.length;assert(size<=16*1024*1024,'BODY_TOO_LARGE','Request exceeds 16 MB.',413);buffers.push(chunk);}try{return JSON.parse(Buffer.concat(buffers).toString('utf8')||'{}') as Record<string,unknown>;}catch{throw new ApiError('INVALID_JSON','Request body must be valid JSON.');}}
   const string=(value:unknown,name:string)=>{assert(typeof value==='string'&&value.length<200000,'INVALID_ARGUMENT','Invalid '+name);return value;};
@@ -45,16 +49,67 @@ export async function startServer(options:StartServerOptions={}){
       if(path==='/health'){json(res,200,{status:'ok',version:'0.1.0'});return;}
       if(path.startsWith('/api/')){
         assert(originAllowed(req),'ORIGIN_DENIED','Origin is not authorized.',403);
-        if(req.headers.origin&&(options.allowedOrigins??[]).includes(req.headers.origin)){res.setHeader('access-control-allow-origin',req.headers.origin);res.setHeader('access-control-allow-credentials','true');res.setHeader('vary','Origin');}
+        if(req.headers.origin&&liveAllowedOrigins.has(req.headers.origin)){res.setHeader('access-control-allow-origin',req.headers.origin);res.setHeader('access-control-allow-credentials','true');res.setHeader('vary','Origin');}
         if(method==='OPTIONS'){res.setHeader('access-control-allow-methods','GET, POST, DELETE, OPTIONS');res.setHeader('access-control-allow-headers','authorization, content-type');res.writeHead(204);res.end();return;}
+        if(path==='/api/v1/auth/methods'&&method==='GET'){json(res,200,auth.methods());return;}
         if(path==='/api/v1/connect'&&method==='POST'){
-          const input=await body(req);const connected=auth.connect(string(input.credential,'connection key'),String(input.name??'Browser'),req.socket.remoteAddress??'unknown');
+          const input=await body(req);
+          const connected=typeof input.password==='string'&&input.password.length>0
+            ?auth.connectWithPassword(input.password,typeof input.totp==='string'?input.totp:undefined,String(input.name??'Browser'),req.socket.remoteAddress??'unknown')
+            :auth.connect(string(input.credential,'connection key'),String(input.name??'Browser'),req.socket.remoteAddress??'unknown');
           res.setHeader('set-cookie',auth.cookieName+'='+connected.token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=15552000'+(options.tls?'; Secure':''));json(res,200,connected);return;
         }
         const device=auth.authenticate(req);auth.require(device,'read');
         const parts=path.slice('/api/v1/'.length).split('/');
         if(parts[0]==='logout'&&method==='POST'){auth.revoke(device.id);for(const[s,id]of wsDevices)if(id===device.id)s.close(4001,'Device disconnected');res.setHeader('set-cookie',auth.cookieName+'=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');json(res,200,{});return;}
-        if(parts[0]==='host'&&method==='GET'){json(res,200,{protocolVersion:1,hostId:auth.hostId,name:hostname(),version:'0.1.0',piVersion:VERSION,initialCwd:cwd,agentDir,roots:catalog.roots,device,runtimes:runtimes.summaries(),historyLocations:[join(agentDir,'sessions'),...(options.historyLocations??[]),...(options.sessionDir?[options.sessionDir]:[])]});return;}
+        if(parts[0]==='host'&&parts[1]==='network'){
+          auth.require(device,'admin');
+          const statusOf=():HostNetworkStatus=>{
+            const cfg=hostStore.value;
+            const addr=server.address();
+            const activePort=addr&&typeof addr==='object'?addr.port:(options.port??4317);
+            const activeUrl=(options.tls?'https:':'http:')+'//'+(host.includes(':')?'['+host+']':host)+':'+activePort;
+            const active={url:activeUrl,host,port:activePort,tls:Boolean(options.tls),allowInsecure:Boolean(options.allowInsecure),allowedOrigins:[...liveAllowedOrigins]};
+            const restartRequired=cfg.host!==host||cfg.port!==activePort||cfg.allowInsecure!==Boolean(options.allowInsecure)||(cfg.tlsCert??'')!==(options.tls?.cert??'')||(cfg.tlsKey??'')!==(options.tls?.key??'');
+            return{config:cfg,active,restartRequired};
+          };
+          if(method==='GET'){json(res,200,statusOf());return;}
+          if(method==='POST'){
+            const input=await body(req);const current=hostStore.value;
+            const nextHost=input.host!==undefined?string(input.host,'host').trim():current.host;
+            assert(nextHost.length>0&&!/\s/.test(nextHost),'INVALID_HOST','Enter a valid listen host or IP address.');
+            const nextPort=input.port!==undefined?Number(input.port):current.port;
+            assert(Number.isInteger(nextPort)&&nextPort>=0&&nextPort<=65535,'INVALID_PORT','Port must be an integer between 0 and 65535.');
+            const nextInsecure=input.allowInsecure!==undefined?Boolean(input.allowInsecure):current.allowInsecure;
+            const nextOrigins=input.allowedOrigins!==undefined?(assert(Array.isArray(input.allowedOrigins),'INVALID_ORIGIN','Allowed origins must be an array.'),input.allowedOrigins.map(o=>String(o).trim()).filter(Boolean)):current.allowedOrigins;
+            for(const origin of nextOrigins){assert(/^https?:\/\/[^\s/$.?#].[^\s]*$/.test(origin),'INVALID_ORIGIN','Invalid origin URL: '+origin);}
+            const nextTlsCert=input.tlsCert!==undefined?String(input.tlsCert).trim():(current.tlsCert??'');
+            const nextTlsKey=input.tlsKey!==undefined?String(input.tlsKey).trim():(current.tlsKey??'');
+            assert(Boolean(nextTlsCert)===Boolean(nextTlsKey),'INVALID_TLS','Provide both TLS certificate and private key paths.');
+            if(nextTlsCert){assert(existsSync(nextTlsCert)&&existsSync(nextTlsKey),'INVALID_TLS','TLS certificate or key file does not exist on the host.');}
+            const nextLoopback=['127.0.0.1','::1','localhost'].includes(nextHost);
+            assert(nextLoopback||Boolean(nextTlsCert)||nextInsecure,'TLS_REQUIRED','Remote binding requires TLS, or explicit allow-insecure for a private encrypted network.');
+            hostStore.value={host:nextHost,port:nextPort,allowInsecure:nextInsecure,allowedOrigins:nextOrigins,...(nextTlsCert?{tlsCert:nextTlsCert,tlsKey:nextTlsKey}:{})};
+            hostStore.save();
+            liveAllowedOrigins.clear();for(const origin of nextOrigins)liveAllowedOrigins.add(origin);
+            json(res,200,statusOf());return;
+          }
+        }
+        if(parts[0]==='auth'){
+          auth.require(device,'admin');
+          if(parts[1]==='security'&&method==='GET'){json(res,200,auth.security());return;}
+          if(parts[1]==='password'&&method==='POST'){const input=await body(req);const newPassword=input.newPassword===undefined?'':string(input.newPassword,'password');const currentPassword=input.currentPassword===undefined?undefined:string(input.currentPassword,'current password');json(res,200,auth.setPassword(newPassword,currentPassword));return;}
+          if(parts[1]==='totp'){
+            if(parts[2]==='setup'&&method==='POST'){json(res,200,auth.setupTotp(hostname()));return;}
+            if(parts[2]==='verify'&&method==='POST'){const input=await body(req);json(res,200,auth.verifyTotp(string(input.code,'TOTP code')));return;}
+            if(parts[2]==='disable'&&method==='POST'){json(res,200,auth.disableTotp());return;}
+          }
+          if(parts[1]==='keys'){
+            if(method==='POST'&&!parts[2]){const input=await body(req);assert(Array.isArray(input.scopes),'INVALID_SCOPE','Select key permissions.');json(res,201,auth.createKey(String(input.name??'API Key'),input.scopes as Scope[]));return;}
+            if(method==='DELETE'&&parts[2]){auth.revokeKey(parts[2]);for(const[s,id]of wsDevices)if(id==='key:'+parts[2])s.close(4001,'API key revoked');json(res,200,{});return;}
+          }
+        }
+        if(parts[0]==='host'&&!parts[1]&&method==='GET'){json(res,200,{protocolVersion:1,hostId:auth.hostId,name:hostname(),version:'0.1.0',piVersion:VERSION,initialCwd:cwd,agentDir,roots:catalog.roots,device,runtimes:runtimes.summaries(),historyLocations:[join(agentDir,'sessions'),...(options.historyLocations??[]),...(options.sessionDir?[options.sessionDir]:[])]});return;}
         if(parts[0]==='preferences'){if(method==='POST'){auth.require(device,'operate');const input=await body(req);assert(input.settings&&typeof input.settings==='object'&&!Array.isArray(input.settings),'INVALID_ARGUMENT','Settings must be an object');catalog.savePreferences(input.settings as Record<string,unknown>);}json(res,200,{...catalog.preferences(),recent:await catalog.recent()});return;}
         if(parts[0]==='directories'&&method==='GET'){json(res,200,await catalog.browse(url.searchParams.get('path')??undefined));return;}
         if(parts[0]==='workspaces'){if(method==='POST'){const input=await body(req);json(res,200,await catalog.open(string(input.path,'directory')));}else json(res,200,await catalog.recent());return;}
@@ -65,8 +120,9 @@ export async function startServer(options:StartServerOptions={}){
           if(method==='POST'){
             auth.require(device,'admin');
             if(parts[1]==='key'){json(res,200,await configuration.setKey(workspaceId,string(input.provider,'provider'),string(input.key,'key')));return;}
+            if(parts[1]==='extensions'){assert(typeof input.enabled==='boolean','INVALID_ARGUMENT','Enabled must be a boolean.');json(res,200,await configuration.setExtensionEnabled(workspaceId,string(input.path,'extension path'),input.enabled));return;}
             assert(input.model===undefined||typeof input.model==='string','INVALID_MODEL','Model must be a string.');assert(input.thinking===undefined||typeof input.thinking==='string','INVALID_THINKING','Thinking must be a string.');
-            json(res,200,await configuration.save(workspaceId,input as {model?:string;thinking?:string}));return;
+            json(res,200,await configuration.save(workspaceId,input as ConfigurationSaveInput));return;
           }
         }
         if(parts[0]==='sessions'&&method==='POST'&&parts[1]){
@@ -106,12 +162,13 @@ export async function startServer(options:StartServerOptions={}){
             if(method==='DELETE'){auth.require(device,'operate');await runtimes.release(parts[1]);json(res,200,{});}else json(res,200,runtime.snapshot);return;
           }
           if(parts[2]==='auth'){auth.require(device,'admin');json(res,200,await runtime.call('auth'));return;}
-          if(parts[2]==='interactions'&&method==='POST'){auth.require(device,'approve');const input=await body(req);assert(input.value===undefined||typeof input.value==='string'||typeof input.value==='boolean','INVALID_ARGUMENT','Invalid response');json(res,200,await runtime.call('respond',{id:parts[3],value:input.value}));return;}
+          if(parts[2]==='export'&&method==='GET'){const exported=await runtime.call('exportHtml',{},30000) as {path:string};res.writeHead(200,{'content-type':'text/html; charset=utf-8','content-disposition':'attachment; filename="pi-session-'+(runtime.snapshot.sessionId||runtime.id)+'.html"','content-security-policy':"sandbox; default-src 'none'",'cache-control':'no-store'});const stream=createReadStream(exported.path);stream.on('close',()=>{try{unlinkSync(exported.path);}catch{}});stream.on('error',()=>{try{unlinkSync(exported.path);}catch{}res.destroy();});stream.pipe(res);return;}
+          if(parts[2]==='interactions'&&method==='POST'){auth.require(device,'approve');const input=await body(req);if(input.key!==undefined){assert(typeof input.key==='string'&&input.key.length>0&&input.key.length<=32,'INVALID_ARGUMENT','Invalid key input');json(res,200,await runtime.call('respond',{id:parts[3],key:input.key}));return;}assert(input.value===undefined||typeof input.value==='string'||typeof input.value==='boolean','INVALID_ARGUMENT','Invalid response');json(res,200,await runtime.call('respond',{id:parts[3],value:input.value}));return;}
           if(parts[2]==='commands'){
             auth.require(device,'operate');
             if(method==='GET'){const key=device.id+':'+parts[1]+':'+parts[3];const record=journals.get(key);assert(record,'COMMAND_NOT_FOUND','Unknown command outcome.',404);json(res,200,await record.promise);return;}
             const input=await body(req);const action=string(input.action,'operation');const requestId=string(input.requestId,'request ID');
-            assert(['prompt','abort','model','thinking','name','compact','tree','fork','reload','apiKey','login','logout','regenerate','edit'].includes(action),'UNKNOWN_OPERATION','Unsupported operation');
+            assert(['prompt','abort','clearQueue','bash','abortBash','model','cycleModel','thinking','cycleThinking','setTools','autoCompact','autoRetry','abortRetry','steeringMode','followUpMode','cacheWarming','name','label','compact','tree','fork','clone','newSession','reload','apiKey','login','logout','regenerate','edit'].includes(action),'UNKNOWN_OPERATION','Unsupported operation');
             if(['apiKey','login','logout'].includes(action))auth.require(device,'admin');
             assert(input.args&&typeof input.args==='object'&&!Array.isArray(input.args),'INVALID_ARGUMENT','Arguments must be an object');
             const args=input.args as Record<string,unknown>;if(action==='prompt'){assert(typeof args.text==='string'&&args.text.length<=200000,'INVALID_ARGUMENT','Message is too long or missing.');assert(args.behavior===undefined||args.behavior==='steer'||args.behavior==='followUp','INVALID_ARGUMENT','Choose steer or followUp while a task is running.');if(args.images){assert(Array.isArray(args.images)&&args.images.length<=8,'INVALID_ARGUMENT','Up to eight images are allowed.');for(const image of args.images as Record<string,unknown>[]){assert(image.type==='image'&&typeof image.data==='string'&&image.data.length<=12*1024*1024&&['image/png','image/jpeg','image/webp','image/gif'].includes(String(image.mimeType)),'INVALID_ARGUMENT','Invalid image attachment.');}}}

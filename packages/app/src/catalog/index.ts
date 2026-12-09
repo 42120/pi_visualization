@@ -9,16 +9,21 @@ import {Store} from '../server/store.js';
 import {assert,ApiError} from '../server/errors.js';
 export const identity=(path:string)=>createHash('sha256').update(path).digest('hex').slice(0,24);
 export const inside=(root:string,path:string)=>{const rel=relative(root,path);return rel===''||(!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel));};
-export function treeEntries(entries:SessionEntry[]):TreeNode[]{return entries.map(e=>({id:e.id,parentId:e.parentId,type:e.type,role:e.type==='message'?e.message.role:undefined,text:e.type==='message'?textOf('content' in e.message?e.message.content:e.message).slice(0,160):e.type==='custom_message'?e.customType:e.type==='compaction'?'Context compacted':e.type,label:e.type==='label'?e.label:undefined,timestamp:(e as {timestamp?:string}).timestamp}));}
+export function treeEntries(entries:SessionEntry[]):TreeNode[]{
+  const labels=new Map<string,string|undefined>();
+  for(const e of entries)if(e.type==='label')labels.set(e.targetId,e.label||undefined);
+  return entries.map(e=>({id:e.id,parentId:e.parentId,type:e.type,role:e.type==='message'?e.message.role:undefined,text:e.type==='message'?textOf('content' in e.message?e.message.content:e.message).slice(0,160):e.type==='custom_message'?e.customType:e.type==='compaction'?'Context compacted':e.type==='branch_summary'?'Branch summary':e.type,label:e.type==='label'?e.label:labels.get(e.id),timestamp:(e as {timestamp?:string}).timestamp}));
+}
 function textOf(content:unknown):string {if(typeof content==='string')return content;if(Array.isArray(content))return content.map(b=>b.text??b.thinking??'').join(' ');return '';}
 export function transcript(entries:SessionEntry[]):TranscriptMessage[] {
   return entries.flatMap(e=>{
     if(e.type==='message'){
-      if(e.message.role==='bashExecution')return [{role:'toolResult',toolName:'bash',isError:e.message.exitCode!==0,content:'$ '+e.message.command+'\n'+e.message.output,entryId:e.id}];
+      if(e.message.role==='bashExecution')return [{role:'toolResult',toolName:'bash',isError:e.message.exitCode!==0&&!e.message.cancelled,content:'$ '+e.message.command+'\n'+e.message.output,bashCommand:e.message.command,exitCode:e.message.exitCode,cancelled:e.message.cancelled,truncated:e.message.truncated,fullOutputPath:e.message.fullOutputPath,fullOutputError:e.message.fullOutputError,excludeFromContext:e.message.excludeFromContext,timestamp:e.message.timestamp,entryId:e.id}];
       return [{...e.message,entryId:e.id} as unknown as TranscriptMessage];
     }
     if(e.type==='custom_message')return sessionEntryToContextMessages(e).map(m=>({...m,entryId:e.id}) as unknown as TranscriptMessage);
     if(e.type==='compaction')return [{role:'system',content:'Context checkpoint\n'+e.summary,entryId:e.id}];
+    if(e.type==='branch_summary')return [{role:'system',customType:'branch_summary',content:'分支摘要\n'+e.summary,entryId:e.id}];
     return [];
   });
 }
@@ -38,7 +43,7 @@ export class Catalog {
     const settings=SettingsManager.create(cwd,this.agentDir,{projectTrusted:false});
     const configured=this.customSessionDir??process.env.PI_CODING_AGENT_SESSION_DIR??settings.getSessionDir();
     if(configured)return resolve(cwd,configured.replace(/^~(?=$|\/)/,process.env.HOME??''));
-    // Native v1.3.0's getDefaultSessionDirPath is not exported from its package root.
+    // Native v1.8.0's getDefaultSessionDirPath is not exported from its package root.
     // Keep this mapping isolated and verify it against native SessionManager in integration tests.
     return join(this.agentDir,'sessions','--'+resolve(cwd).replace(/^[/\\]/,'').replace(/[/\\:]/g,'-')+'--');
   }

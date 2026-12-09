@@ -33,7 +33,7 @@ try {
   await mkdir(join(consumer, 'project')); await mkdir(join(consumer, 'agent'));
   run(['install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', '--prefix', consumer, ...archives], consumer);
   const manifest = JSON.parse(await readFile(join(consumer, 'node_modules/@pi-webui/app/package.json'), 'utf8'));
-  assert.equal(manifest.dependencies['@earendil-works/pi-coding-agent'], '1.3.0');
+  assert.equal(manifest.dependencies['@earendil-works/pi-coding-agent'], '1.8.0');
   assert.equal(manifest.dependencies['@pi-webui/sdk'], '0.1.0');
   const cli = join(consumer, 'node_modules/@pi-webui/app/dist/cli.js');
   const help = spawnSync(process.execPath, [cli, '--help'], {cwd: join(consumer, 'project'), encoding: 'utf8'});

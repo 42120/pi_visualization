@@ -13,7 +13,7 @@ flowchart LR
   Client --> Host[Authenticated Node host]
   Host --> Catalog[Host workspace and history catalog]
   Host --> Worker[One child process per root session]
-  Worker --> SDK[Official Pi SDK 1.3.0]
+  Worker --> SDK[Official Pi SDK 1.8.0]
   SDK --> Config
   SDK --> History
   SDK --> Plugins[Native extensions / tools / resources]

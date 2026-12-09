@@ -1,11 +1,33 @@
 import type {SessionInfo} from '@pi-webui/sdk';
 
 export type Surface = 'chat' | 'projects' | 'customize' | 'activity' | 'settings';
-export interface Preferences {theme: 'light' | 'dark' | 'system'; density: 'comfortable' | 'compact'; fontSize: 'default' | 'large'; enterBehavior: 'send' | 'newline'; sidebarCollapsed: boolean; pinnedSessions: string[]; archivedSessions: string[]; favoriteModels: string[]}
-export const defaultPreferences: Preferences = {theme: 'light', density: 'comfortable', fontSize: 'default', enterBehavior: 'send', sidebarCollapsed: false, pinnedSessions: [], archivedSessions: [], favoriteModels: []};
+export type ProjectView = 'grid' | 'list';
+export type ProjectSort = 'recent' | 'name';
+export type SortDirection = 'asc' | 'desc';
+export interface Preferences {theme: 'light' | 'dark' | 'system'; density: 'comfortable' | 'compact'; fontSize: 'default' | 'large'; enterBehavior: 'send' | 'newline'; sidebarCollapsed: boolean; projectView: ProjectView; projectSort: ProjectSort; projectSortDir: SortDirection; pinnedSessions: string[]; archivedSessions: string[]; favoriteModels: string[]}
+export const defaultPreferences: Preferences = {theme: 'light', density: 'comfortable', fontSize: 'default', enterBehavior: 'send', sidebarCollapsed: false, projectView: 'grid', projectSort: 'recent', projectSortDir: 'desc', pinnedSessions: [], archivedSessions: [], favoriteModels: []};
 export function preferencesFrom(value: Record<string, unknown>): Preferences {
   const list = (key: string) => Array.isArray(value[key]) ? [...new Set((value[key] as unknown[]).filter((v): v is string => typeof v === 'string'))].slice(0, 2000) : [];
-  return {theme: ['light','dark','system'].includes(String(value.theme)) ? value.theme as Preferences['theme'] : 'light', density: value.density === 'compact' ? 'compact' : 'comfortable', fontSize: value.fontSize === 'large' ? 'large' : 'default', enterBehavior: value.enterBehavior === 'newline' ? 'newline' : 'send', sidebarCollapsed: value.sidebarCollapsed === true, pinnedSessions: list('pinnedSessions'), archivedSessions: list('archivedSessions'), favoriteModels: list('favoriteModels')};
+  const projectSort: ProjectSort = value.projectSort === 'name' ? 'name' : 'recent';
+  const projectSortDir: SortDirection = value.projectSortDir === 'asc' || value.projectSortDir === 'desc' ? value.projectSortDir : projectSort === 'name' ? 'asc' : 'desc';
+  return {theme: ['light','dark','system'].includes(String(value.theme)) ? value.theme as Preferences['theme'] : 'light', density: value.density === 'compact' ? 'compact' : 'comfortable', fontSize: value.fontSize === 'large' ? 'large' : 'default', enterBehavior: value.enterBehavior === 'newline' ? 'newline' : 'send', sidebarCollapsed: value.sidebarCollapsed === true, projectView: value.projectView === 'list' ? 'list' : 'grid', projectSort, projectSortDir, pinnedSessions: list('pinnedSessions'), archivedSessions: list('archivedSessions'), favoriteModels: list('favoriteModels')};
+}
+export function sortProjects<T extends {name: string; cwd: string; lastModified?: string; recentOrder?: number}>(projects: T[], sort: ProjectSort, direction: SortDirection): T[] {
+  const factor = direction === 'asc' ? 1 : -1;
+  return [...projects].sort((a, b) => {
+    if (sort === 'name') {
+      const cmp = a.name.localeCompare(b.name, undefined, {sensitivity: 'base'}) || a.cwd.localeCompare(b.cwd);
+      return cmp * factor;
+    }
+    const ta = a.lastModified ?? '';
+    const tb = b.lastModified ?? '';
+    if (ta !== tb) {
+      if (!ta) return direction === 'desc' ? 1 : -1;
+      if (!tb) return direction === 'desc' ? -1 : 1;
+      return ta.localeCompare(tb) * factor;
+    }
+    return ((a.recentOrder ?? 9999) - (b.recentOrder ?? 9999)) * (direction === 'desc' ? 1 : -1);
+  });
 }
 export function organizeSession(preferences: Preferences, ref: string, action: 'pin' | 'archive') {
   const key = action === 'pin' ? 'pinnedSessions' : 'archivedSessions';

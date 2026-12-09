@@ -2,7 +2,7 @@
 
 Reviewed against baseline `8e0a919` on `main`. This is the npm architecture that
 follows the retained Electron version. The application remains a `0.1.0`
-development package; its embedded official Pi SDK is `1.3.0`. Source sync and
+development package; its embedded official Pi SDK is `1.8.0`. Source sync and
 documentation organization do not change these versions or publish packages.
 
 ## Position and baseline
@@ -17,7 +17,7 @@ native AgentSessionRuntime, model service, loader and extension lifecycle.
 | Application | `@pi-webui/app@0.1.0`, executable `pi-webui` | `packages/app/package.json` |
 | Client SDK | `@pi-webui/sdk@0.1.0`, dependency-free ESM/types | `packages/sdk/package.json` |
 | Browser | Private `@pi-webui/web@0.1.0`, React `18.3.1`, Vite `8.3.4` | `packages/web/package.json` |
-| Native kernel | `@earendil-works/pi-coding-agent@1.3.0` | App dependency |
+| Native kernel | `@earendil-works/pi-coding-agent@1.8.0` | App dependency |
 | Toolchain | Node `22.19+`, TypeScript `5.9.3` | Root manifest |
 | Bridge protocol | Version `1`, development compatibility | SDK DTOs and host response |
 

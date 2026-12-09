@@ -36,4 +36,37 @@ export default function offlineExtension(pi: ExtensionAPI) {
       pi.sendMessage({customType: 'webui-verification', content: JSON.stringify({selection, name, body}), display: true});
     },
   });
+  pi.registerCommand('webui-custom', {
+    description: 'Verify extension component widgets, editor buffer, and interactive custom overlays',
+    async handler(_args, ctx) {
+      ctx.ui.setEditorText('seed');
+      ctx.ui.pasteToEditor('+more');
+      ctx.ui.setWidget('dynamic-factory', (_tui, _theme) => ({
+        render: width => [`Factory widget (${width})`, `Editor: ${ctx.ui.getEditorText()}`],
+        invalidate: () => {},
+      }));
+      const result = await ctx.ui.custom<string | undefined>((tui, _theme, keybindings, done) => {
+        let index = 0;
+        return {
+          render: () => [`Custom overlay body`, `Selected: ${index}`],
+          handleInput: data => {
+            if (keybindings.matches(data, 'tui.select.down')) {
+              index += 1;
+              tui.requestRender();
+              return;
+            }
+            if (keybindings.matches(data, 'tui.select.confirm')) {
+              done(`picked:${index}`);
+              return;
+            }
+            if (keybindings.matches(data, 'tui.select.cancel')) {
+              done('closed-by-key');
+            }
+          },
+          invalidate: () => {},
+        };
+      }, {overlay: true});
+      ctx.ui.setStatus('custom-done', String(result ?? 'none'));
+    },
+  });
 }

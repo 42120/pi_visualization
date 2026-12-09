@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHmac} from 'node:crypto';
 import {readFile, writeFile, stat, symlink} from 'node:fs/promises';
 import {join, dirname} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -54,7 +55,7 @@ test('native CLI history → UI streaming, tool approval, dialogs, reconnect →
   let current = await waitFor(() => f.client.sessions.snapshot(runtime.id), s => !s.streaming && s.messages.some(m => m.role === 'assistant'), 'native response');
   assert.equal(current.messages.filter(m => m.role === 'user' && JSON.stringify(m.content).includes(request.text)).length, 1);
   assert.equal(current.autoCompact, false, 'native compaction setting is exposed');
-  assert.ok(current.usage.tokens.input > 0 && current.usage.tokens.total > 0, 'native token totals are exposed');
+  assert.ok((current.usage.tokens.input + current.usage.tokens.cacheRead + current.usage.tokens.cacheWrite) > 0 && current.usage.tokens.output > 0 && current.usage.tokens.total > 0, 'native token totals are exposed');
   assert.equal(current.usage.contextUsage.contextWindow, 128000, 'native context window is exposed');
   assert.ok(current.usage.contextUsage.tokens > 0 && current.usage.contextUsage.percent > 0, 'native context usage is exposed');
   const lastAssistant = current.messages.filter(m => m.role === 'assistant').at(-1);
@@ -218,6 +219,169 @@ test('existing extension suite loads under the npm host', {skip: !process.env.PI
   assert.ok(runtime.extensions.filter(e => e.path.startsWith(process.env.PI_WEBUI_TEST_EXTENSION_DIR)).length >= 5);
   await f.client.execution.submit({runtimeId: runtime.id, text: '/work'});
   await waitFor(() => f.client.sessions.snapshot(runtime.id), s => Object.values(s.statuses).some(v => v.includes('WORK')), 'PiAgent native command');
+  await f.client.execution.submit({runtimeId: runtime.id, text: '/context'});
+  const contextSnap = await waitFor(() => f.client.sessions.snapshot(runtime.id), s => s.interactions.some(i => i.kind === 'custom'), 'PiAgent custom overlay');
+  const contextPanel = contextSnap.interactions.find(i => i.kind === 'custom');
+  assert.ok(contextPanel?.message && contextPanel.message.length > 20, 'custom overlay rendered content');
+  await f.client.interactions.respond(runtime.id, contextPanel.id, '关闭');
+  await waitFor(() => f.client.sessions.snapshot(runtime.id), s => !s.interactions.some(i => i.id === contextPanel.id), 'PiAgent custom overlay closed');
   const errors = runtime.diagnostics.filter(d => d.includes('Failed to load extension'));
   assert.deepEqual(errors, []);
+});
+
+test('native Pi 1.8 console operations: bash, tool toggle, labels, queue, runtime controls, clone and HTML export', {timeout: 90000}, async t => {
+  const f = await fixture(); t.after(() => f.close());
+  const runtime = await ready(f);
+  const events = [];
+  const stop = f.client.subscribe(runtime.id, e => events.push(e));
+  t.after(() => stop());
+
+  // Runtime policy toggles & lightweight 'state' delta events
+  await f.client.sessions.command(runtime.id, 'autoCompact', {enabled: true});
+  await f.client.sessions.command(runtime.id, 'autoRetry', {enabled: false});
+  await f.client.sessions.command(runtime.id, 'steeringMode', {mode: 'all'});
+  await f.client.sessions.command(runtime.id, 'cacheWarming', {mode: 'streaming'});
+  let snap = await f.client.sessions.snapshot(runtime.id);
+  assert.equal(snap.autoCompact, true);
+  assert.equal(snap.autoRetry, false);
+  assert.equal(snap.steeringMode, 'all');
+  assert.equal(snap.cacheWarming, 'streaming');
+  assert.ok(events.some(e => e.type === 'state'), 'lightweight state events are emitted for control updates');
+
+  // Tool toggle
+  const initialTools = snap.activeTools;
+  assert.ok(initialTools.includes('read'));
+  await f.client.execution.setTools(runtime.id, initialTools.filter(name => name !== 'read'));
+  snap = await f.client.sessions.snapshot(runtime.id);
+  assert.ok(!snap.activeTools.includes('read'));
+  await f.client.execution.setTools(runtime.id, initialTools);
+
+  // Native ! and !! bash execution
+  await f.client.execution.bash(runtime.id, 'printf "hello-bash"', true);
+  snap = await waitFor(() => f.client.sessions.snapshot(runtime.id), s => !s.bashRunning && s.messages.some(m => m.bashCommand === 'printf "hello-bash"'), 'native bash execution');
+  const bashMsg = snap.messages.find(m => m.bashCommand === 'printf "hello-bash"');
+  assert.equal(bashMsg.excludeFromContext, true);
+  assert.equal(bashMsg.exitCode, 0);
+  assert.match(String(bashMsg.content), /hello-bash/);
+
+  // Prompt, tree label, HTML export, and clone
+  await f.client.execution.submit({runtimeId: runtime.id, text: 'Labeled turn'});
+  snap = await waitFor(() => f.client.sessions.snapshot(runtime.id), s => !s.streaming && s.messages.some(m => m.role === 'assistant'), 'labeled assistant response');
+  const userMsg = snap.messages.find(m => m.role === 'user');
+  await f.client.sessions.label(runtime.id, userMsg.entryId, 'checkpoint-1');
+  snap = await f.client.sessions.snapshot(runtime.id);
+  assert.equal(snap.tree.find(n => n.id === userMsg.entryId)?.label, 'checkpoint-1');
+
+  const exported = await fetch(f.host.url + '/api/v1/runtimes/' + runtime.id + '/export', {headers: {authorization: 'Bearer ' + f.client.token}});
+  assert.equal(exported.status, 200);
+  assert.match(exported.headers.get('content-type') ?? '', /text\/html/);
+  const html = await exported.text();
+  assert.match(html, /<title>Session Export<\/title>/);
+  const encodedPayload = html.match(/<script id="session-data" type="application\/json">([^<]+)<\/script>/)?.[1];
+  assert.ok(encodedPayload, 'HTML export embeds base64 session data');
+  assert.match(Buffer.from(encodedPayload, 'base64').toString('utf8'), /Labeled turn/);
+
+  const originalSessionId = snap.sessionId;
+  await f.client.sessions.clone(runtime.id);
+  const cloned = await waitFor(() => f.client.sessions.snapshot(runtime.id), s => s.sessionId !== originalSessionId && s.status === 'idle', 'clone session');
+  assert.notEqual(cloned.sessionId, originalSessionId);
+  assert.ok(cloned.messages.some(m => JSON.stringify(m.content).includes('Labeled turn')));
+
+  // Component-factory widgets, editor state, & interactive custom overlays
+  await f.client.execution.submit({runtimeId: runtime.id, text: '/webui-custom'});
+  const customSnap = await waitFor(() => f.client.sessions.snapshot(runtime.id), s => s.interactions.some(i => i.kind === 'custom') && Array.isArray(s.widgets['dynamic-factory']), 'custom extension widget & overlay');
+  assert.equal(customSnap.widgets['dynamic-factory'][0], 'Factory widget (84)');
+  assert.equal(customSnap.widgets['dynamic-factory'][1], 'Editor: seed+more');
+  const customDialog = customSnap.interactions.find(i => i.kind === 'custom');
+  assert.match(customDialog.message, /Selected: 0/);
+  const stepDown = await f.client.interactions.sendKey(runtime.id, customDialog.id, '\x1b[B');
+  assert.equal(stepDown.keptOpen, true);
+  const updatedCustom = await waitFor(() => f.client.sessions.snapshot(runtime.id), s => s.interactions.find(i => i.id === customDialog.id)?.message?.includes('Selected: 1'), 'custom overlay key navigation');
+  assert.match(updatedCustom.interactions.find(i => i.id === customDialog.id).message, /Selected: 1/);
+  await f.client.interactions.sendKey(runtime.id, customDialog.id, '\r');
+  const settledCustom = await waitFor(() => f.client.sessions.snapshot(runtime.id), s => !s.interactions.some(i => i.id === customDialog.id) && s.statuses['custom-done'] === 'picked:1', 'custom overlay confirmed');
+  assert.equal(settledCustom.statuses['custom-done'], 'picked:1');
+
+  // Pre-Agent extension catalog, native startup enable/disable toggle, and live capability details
+  const initialConfig = await f.client.configuration.describe(f.workspace.id);
+  assert.ok(initialConfig.extensions?.some(e => e.path === 'builtin:mcp' && e.enabled === true), 'builtin extensions discovered pre-Agent');
+  assert.ok(initialConfig.extensions?.some(e => e.path.endsWith('offline-extension.ts') && e.configurable === false), 'host extension flag surfaced read-only');
+  const disabledConfig = await f.client.configuration.setExtensionEnabled(f.workspace.id, 'builtin:mcp', false);
+  assert.equal(disabledConfig.extensions.find(e => e.path === 'builtin:mcp')?.enabled, false);
+  const reenabledConfig = await f.client.configuration.setExtensionEnabled(f.workspace.id, 'builtin:mcp', true);
+  assert.equal(reenabledConfig.extensions.find(e => e.path === 'builtin:mcp')?.enabled, true);
+  const quietSaved = await f.client.configuration.saveDefaults(f.workspace.id, {quietStartup: 'header'});
+  assert.equal(quietSaved.quietStartup, 'header');
+  const offlineExt = settledCustom.extensions.find(e => e.path.endsWith('offline-extension.ts'));
+  assert.ok(offlineExt?.toolDetails?.some(t => t.name === 'webui_echo' && t.description?.includes('confirmation')), 'live tool descriptions captured per extension');
+  assert.ok(offlineExt?.commandDetails?.some(c => c.name === 'webui-custom' && c.description?.includes('interactive custom overlays')), 'live command descriptions captured per extension');
+});
+
+function generateTotp(secret) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0, value = 0; const bytes = [];
+  for (const ch of secret.toUpperCase().replace(/[\s=]+/g, '')) {
+    value = (value << 5) | alphabet.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  const buf = Buffer.alloc(8);
+  buf.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000 / 30)));
+  const hmac = createHmac('sha1', Buffer.from(bytes)).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const bin = ((hmac[offset] & 0x7f) << 24) | ((hmac[offset + 1] & 0xff) << 16) | ((hmac[offset + 2] & 0xff) << 8) | (hmac[offset + 3] & 0xff);
+  return String(bin % 1000000).padStart(6, '0');
+}
+
+test('password, TOTP 2FA, scoped API keys, and host listen configuration', {timeout: 60000}, async t => {
+  const f = await fixture(); t.after(() => f.close());
+
+  // 1. Password + TOTP setup & login
+  assert.deepEqual(await f.client.authMethods(), {connectionKeyEnabled: true, passwordEnabled: false, totpRequiredForPassword: false});
+  await f.client.devices.setPassword('super-secret-pass');
+  assert.equal((await f.client.authMethods()).passwordEnabled, true);
+
+  const passClient = createWorkbenchClient({baseUrl: f.host.url});
+  await assert.rejects(passClient.connectWithPassword('wrong-pass'), e => e.code === 'UNAUTHORIZED');
+  await passClient.connectWithPassword('super-secret-pass', undefined, 'Password client');
+  assert.equal((await passClient.host.describe()).device.name, 'Password client');
+
+  const setup = await f.client.devices.setupTotp();
+  assert.match(setup.otpauthUrl, /^otpauth:\/\/totp\//);
+  await f.client.devices.verifyTotp(generateTotp(setup.secret));
+  assert.equal((await f.client.authMethods()).totpRequiredForPassword, true);
+
+  const totpClient = createWorkbenchClient({baseUrl: f.host.url});
+  await assert.rejects(totpClient.connectWithPassword('super-secret-pass'), e => e.code === 'TOTP_REQUIRED');
+  await totpClient.connectWithPassword('super-secret-pass', generateTotp(setup.secret), '2FA client');
+  assert.equal((await totpClient.host.describe()).device.name, '2FA client');
+
+  await f.client.devices.disableTotp();
+  await f.client.devices.setPassword('');
+  assert.equal((await f.client.authMethods()).passwordEnabled, false);
+
+  // 2. Scoped API key creation, direct Bearer invocation, browser connect, and revocation
+  const createdKey = await f.client.devices.createKey('Dashboard key', ['read']);
+  assert.ok(createdKey.key.startsWith('piw_'));
+  const directBearer = createWorkbenchClient({baseUrl: f.host.url, token: createdKey.key});
+  assert.equal((await directBearer.host.describe()).device.name, 'Key: Dashboard key');
+  await assert.rejects(directBearer.devices.list(), e => e.code === 'FORBIDDEN');
+
+  const keyConnect = createWorkbenchClient({baseUrl: f.host.url});
+  await keyConnect.connect(createdKey.key, 'Key panel session');
+  assert.deepEqual((await keyConnect.host.describe()).device.scopes, ['read']);
+
+  await f.client.devices.revokeKey(createdKey.id);
+  await assert.rejects(directBearer.host.describe(), e => e.code === 'UNAUTHORIZED');
+
+  // 3. Host listen configuration persistence & live allowed origins
+  const netBefore = await f.client.host.network();
+  assert.equal(netBefore.active.host, '127.0.0.1');
+  const netUpdated = await f.client.host.saveNetwork({host: '0.0.0.0', port: 4888, allowInsecure: true, allowedOrigins: ['http://127.0.0.1:5173']});
+  assert.equal(netUpdated.config.host, '0.0.0.0');
+  assert.equal(netUpdated.config.port, 4888);
+  assert.equal(netUpdated.restartRequired, true);
+  assert.deepEqual(netUpdated.active.allowedOrigins, ['http://127.0.0.1:5173']);
+  const hostJson = JSON.parse(await readFile(join(f.stateDir, 'host.json'), 'utf8'));
+  assert.equal(hostJson.port, 4888);
 });

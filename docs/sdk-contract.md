@@ -58,16 +58,20 @@ stop();
 | `host` | describe, preferences, savePreferences |
 | `workspaces` | browse, open, recent |
 | `configuration` | describe (read), saveDefaults, setKey (admin) |
-| `sessions` | list, preview, rename, open, snapshot, release, command |
-| `execution` | submit, abort, setModel, setThinking |
+| `sessions` | list, preview, rename, open, snapshot, release, exportHtmlUrl, newSession, clone, label, command |
+| `execution` | submit, abort, clearQueue, bash, abortBash, abortRetry, setModel, cycleModel, setThinking, cycleThinking, setTools |
 | `interactions` | respond |
 | `files` | list, read |
 | `resources` | list, read, save, createSkill, setEnabled, versions, restore (admin) |
 | `auth` | list status, setKey, login, logout |
 | `devices` | list, pair, revoke |
 
-Runtime commands are `prompt`, `abort`, `model`, `thinking`, `name`, `compact`,
-`tree`, `fork`, `reload`, `apiKey`, `login`, `logout`, `regenerate`, and `edit`.
+Runtime commands are `prompt`, `abort`, `clearQueue`, `bash`, `abortBash`, `model`,
+`cycleModel`, `thinking`, `cycleThinking`, `setTools`, `autoCompact`, `autoRetry`,
+`abortRetry`, `steeringMode`, `followUpMode`, `cacheWarming`, `name`, `label`,
+`compact`, `tree`, `fork`, `clone`, `newSession`, `reload`, `apiKey`, `login`,
+`logout`, `regenerate`, and `edit`. `GET /runtimes/:id/export` downloads the
+current session as standalone native HTML.
 `regenerate` and `edit` navigate the native tree back before the selected user
 message and resend there, so the old branch remains in the same JSONL. `fork`
 accepts `position: "at"` to copy the branch through any selected entry into a new
@@ -75,13 +79,16 @@ session.
 API-key/OAuth commands require administrator scope; ordinary execution requires
 operation scope; interactions require approval scope.
 
-`GET /configuration?workspaceId=...` uses native settings/model services without
-initializing an Agent. Provider network catalog refresh and OAuth refresh are
-disabled. It reports sanitized model metadata, configured credential status,
-and supported auth methods. Extension-only models/providers appear after a
-worker loads their extension. Reading configuration is not a provider
-connectivity test. `POST /configuration` saves native global model/thinking
-defaults; `POST /configuration/key` saves a new native API key. Both require
+`GET /configuration?workspaceId=...` uses native settings/model/package services
+without initializing an Agent. Provider network catalog refresh and OAuth refresh
+are disabled. It reports sanitized model metadata, configured credential status,
+supported auth methods, and configured extension catalog entries (`extensions`,
+enabled state, scope, and package metadata). Extension-only models/providers/live
+tool and command details appear after a worker loads their extension. Reading
+configuration is not a provider connectivity test. `POST /configuration` saves
+native global model/thinking/startup defaults; `POST /configuration/extensions`
+toggles native extension startup entries (`+`/`-` in Pi settings); and
+`POST /configuration/key` saves a new native API key. Admin endpoints require
 administrator scope and never return existing or newly supplied secrets.
 
 `OpenSessionInput.model` and `.thinking` are optional conversation-only startup
@@ -110,12 +117,17 @@ resource file paths. Details: [native resource management](resource-management.m
 
 ## Authentication and transport
 
-All API paths begin `/api/v1`. `POST /connect` accepts an owner connection key or
-single-use five-minute pairing code, then creates a device. Browser sign-in sets
-an HttpOnly SameSite cookie named for the persistent host identity; separate
-hosts on the same domain keep independent browser sessions. Legacy cookie names
-remain readable for migration. The SDK can also send its device bearer token.
-Existing native provider secrets are never returned.
+All API paths begin `/api/v1`. `GET /auth/methods` reports unauthenticated
+enabled sign-in methods. `POST /connect` accepts an owner connection key,
+single-use five-minute pairing code, scoped API key, or configured owner password
+(plus 6-digit TOTP code when 2FA is active), then creates a device. Admin auth
+routes (`/auth/security`, `/auth/password`, `/auth/totp/*`, `/auth/keys`) manage
+password, TOTP, and scoped bearer API keys; `/host/network` manages persistent
+listen config (`host.json`). Browser sign-in sets an HttpOnly SameSite cookie
+named for the persistent host identity; separate hosts on the same domain keep
+independent browser sessions. Legacy cookie names remain readable for migration.
+The SDK can also send its device or API-key bearer token. Existing native
+provider secrets are never returned.
 
 A WebSocket uses a 30-second single-use ticket obtained from
 `POST /events/ticket`. Persistent device tokens are not placed in WebSocket URLs.
@@ -123,8 +135,10 @@ An explicit allowed browser origin is required for a separate-origin UI.
 Revoking a device invalidates subsequent requests and closes its sockets.
 
 Events contain `streamId`, `seq`, `runtimeId`, `type`, and `data`. Event types:
-`snapshot`, `pi`, `interaction`, `interaction_resolved`, `status`, `error`,
-`closed`, and `plugins`. Reconnect uses snapshot resynchronization rather than a
+`snapshot`, `state`, `pi`, `interaction`, `interaction_resolved`, `status`,
+`error`, `closed`, and `plugins`. `state` carries lightweight incremental runtime
+status/queue/control patches while `snapshot` carries full state on connect and
+structural updates. Reconnect uses snapshot resynchronization rather than a
 promise of replay. Client code replaces state on snapshot before applying deltas.
 Pending approvals retain identity and expiry. Duplicate/expired responses fail.
 
@@ -134,7 +148,10 @@ and in memory. After host restart, inspect native history before resubmitting.
 
 Errors use `{error:{code,message,details?}}`; the SDK throws `WorkbenchError`.
 Native provider failures remain visible in assistant output as well as host error
-events. Extension terminal-presentation gaps appear in snapshot diagnostics.
+events. Extension `setWidget` factories, status updates, and `custom()` overlays
+bridge into snapshot widgets, statuses, and `custom` interactions (supporting
+interactive key input via `interactions.sendKey` as well as final `respond`);
+any remaining terminal-only gaps appear in snapshot diagnostics.
 
 ## Compatibility
 
