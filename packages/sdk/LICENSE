@@ -1,0 +1,69 @@
+Pi WebUI Non-Commercial License (非商业源码许可协议)
+
+Copyright (c) 2026 caigo33 (lilongang)
+All rights reserved.
+
+================================================================================
+中文说明（与下方英文条款具有同等解释参考，冲突时以核心非商用限制原则为准）
+================================================================================
+
+本软件（包括源代码、编译产物、文档及相关资源，下称“本软件”）依据以下条款授权使用：
+
+1. 个人与非商业授权（Permitted Non-Commercial Use）
+   允许任何个人、高校、科研机构或非营利组织出于学习、研究、个人效率提升或非商业用途，
+   免费获取、查看、复制、修改、编译、自部署运行及再分发本软件的源代码与衍生作品，
+   前提是必须在所有副本或实质性衍生部分中完整保留上述版权声明与本许可协议文本。
+
+2. 非商业限制（Non-Commercial Restriction）
+   未经版权方事先书面许可，严禁将本软件或其任何修改版本/衍生作品用于任何商业用途，包括但不限于：
+   - 直接或间接出售、出租、许可使用本软件或其衍生产品；
+   - 将本软件集成或捆绑至任何收费商业产品、企业商业解决方案或付费硬件设备中；
+   - 基于本软件搭建对外提供收费服务、会员订阅、按量计费或带商业盈利性质的 SaaS / 云托管平台；
+   - 以获取商业收益、商业推广引流或替代商业采购为目的的商业化再分发。
+
+   如需将本软件用于上述商业用途或获取商业授权，请联系项目维护者：https://github.com/caigo33/pi_visualization 。
+
+3. 第三方组件说明
+   本软件所依赖的第三方开源软件包（如 @earendil-works/pi-coding-agent、React、Vite 等）
+   仍分别受其各自原有开源许可协议约束，本协议不改变任何上游第三方组件的授权条款。
+
+4. 免责声明（No Warranty）
+   本软件按“现状”（AS IS）提供，不附带任何明示或暗示的担保（包括但不限于适销性、特定用途适用性
+   及不侵权担保）。任何情况下，版权方或贡献者均不对因使用或无法使用本软件所产生的任何直接、间接、
+   附带、特殊或后果性损害承担责任。
+
+================================================================================
+English Terms
+================================================================================
+
+Permission is hereby granted, free of charge, to any individual or non-profit
+academic/research entity obtaining a copy of this software and associated
+documentation files (the "Software"), to use, inspect, copy, modify, compile,
+self-host, and redistribute the Software strictly for **Personal, Educational,
+and Non-Commercial Purposes**, subject to the following conditions:
+
+1. Attribution & Notice Preservation
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software and any derivative works.
+
+2. Non-Commercial Restriction
+   Commercial Use is strictly prohibited without prior written authorization
+   from the copyright holder. "Commercial Use" means any use intended for or
+   directed toward commercial advantage or monetary compensation, including
+   without limitation: selling or licensing the Software, bundling it into a
+   paid product or commercial service, operating a paid or commercial hosted
+   SaaS/cloud service powered by the Software, or commercial redistribution.
+   For commercial licensing inquiries, contact the repository maintainers at
+   https://github.com/caigo33/pi_visualization.
+
+3. Third-Party Components
+   Upstream dependencies remain licensed under their respective licenses.
+
+4. Disclaimer of Warranty & Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.

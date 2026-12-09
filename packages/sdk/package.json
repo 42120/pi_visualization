@@ -1,6 +1,7 @@
 {
   "name": "@pi-webui/sdk",
   "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "sideEffects": false,
   "description": "Typed browser and Node client for Pi WebUI hosts",
