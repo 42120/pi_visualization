@@ -152,7 +152,14 @@ test('default serve startup preserves historical recent and native session proje
   assert.ok(browsed.files?.some(f=>f.name==='README.md'),'browse exposes files inside folder');
   assert.equal(browsed.preview?.hasPiConfig,true);
   assert.match(browsed.preview?.readmeSnippet??'',/Preview summary line/);
+  const rootBrowse=await client.workspaces.browse('/');
+  assert.equal(rootBrowse.path,'/');
+  assert.equal(rootBrowse.parent,null);
+  assert.ok(rootBrowse.directories.length>0,'browsing filesystem root lists top-level directories');
   const all=(await client.sessions.list()).map(s=>s.cwd);
   assert.ok(all.includes(oldNativeReal),'native historical session project outside launch cwd stays visible');
-  await assert.rejects(client.workspaces.open('/etc'),e=>e.code==='WORKSPACE_ACCESS_DENIED');
+  const restricted=await startServer({cwd:launchDir,agentDir,stateDir:join(root,'state-restricted'),roots:[launchDir],port:0});t.after(()=>restricted.close());
+  const restrictedClient=createWorkbenchClient({baseUrl:restricted.url});
+  await restrictedClient.connect(restricted.auth.bootstrap,'Restricted roots test');
+  await assert.rejects(restrictedClient.workspaces.open('/etc'),e=>e.code==='WORKSPACE_ACCESS_DENIED');
 });

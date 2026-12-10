@@ -46,7 +46,8 @@ export class Catalog {
   async browse(path?:string):Promise<Directory>{
     const current=await this.checkPath(path??this.initialCwd);const entries=await readdir(current,{withFileTypes:true});
     const projectMarkers=['.git','.pi','AGENTS.md','package.json','pyproject.toml','Cargo.toml','go.mod','pom.xml','README.md','Makefile'];
-    const subdirs=entries.filter(d=>d.isDirectory()&&!d.name.startsWith('.')).sort((a,b)=>a.name.localeCompare(b.name));
+    const skipAtRoot=current==='/'?new Set(['proc','sys','dev','lost+found']):undefined;
+    const subdirs=entries.filter(d=>d.isDirectory()&&!d.name.startsWith('.')&&!skipAtRoot?.has(d.name)).sort((a,b)=>a.name.localeCompare(b.name));
     const directories=await Promise.all(subdirs.map(async d=>{
       const subPath=join(current,d.name);
       let sessionCount=0;
