@@ -61,7 +61,7 @@ stop();
 | `sessions` | list, preview, rename, open, snapshot, release, exportHtmlUrl, newSession, clone, label, command |
 | `execution` | submit, abort, clearQueue, bash, abortBash, abortRetry, setModel, cycleModel, setThinking, cycleThinking, setTools |
 | `interactions` | respond |
-| `files` | list, read, diff |
+| `files` | list, read, diff, resolve |
 | `resources` | list, read, save, createSkill, setEnabled, versions, restore (admin) |
 | `auth` | list status, setKey, login, logout |
 | `devices` | list, pair, revoke |

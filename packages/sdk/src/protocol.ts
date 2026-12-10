@@ -41,6 +41,8 @@ export interface SubmitInput { runtimeId: string; requestId?: string; text: stri
 export interface OpenSessionInput { workspaceId?: string; sessionRef?: string; trust?: boolean; model?: string; thinking?: string }
 export interface FilePage { path: string; entries: { name: string; path: string; type: 'file' | 'directory'; size: number }[] }
 export interface FileContent { path: string; content?: string; mimeType: string; size: number; truncated?: boolean; downloadUrl: string }
+export type FileKind = 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'binary';
+export interface ResolvedFileInfo { requested: string; path: string; name: string; mimeType: string; kind: FileKind; size: number; downloadUrl: string; inlineUrl: string }
 export type DiffFileStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
 export interface DiffEntry { path: string; oldPath?: string; status: DiffFileStatus; staged: boolean; additions: number; deletions: number; patch: string; truncated?: boolean }
 export interface WorkspaceDiff { gitAvailable: boolean; branch?: string; files: DiffEntry[]; truncated?: boolean }

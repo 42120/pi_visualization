@@ -1,24 +1,178 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { TranscriptMessage, ContentBlock } from '@pi-webui/sdk';
+import type { TranscriptMessage, ContentBlock, ResolvedFileInfo } from '@pi-webui/sdk';
 import Icon from './Icon';
 import { formatTokens } from './format';
 import { DiffViewer, extractToolEditPatch, looksLikeUnifiedDiff } from './DiffViewer';
 
-const markdownComponents = {
-  a: ({ children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props} target="_blank" rel="noreferrer noopener">{children}</a>,
-  pre: ({ children }: React.HTMLAttributes<HTMLPreElement>) => <div className="code-block"><div className="code-bar"><span>代码</span><button title="复制代码" onClick={event => { const text = event.currentTarget.parentElement?.nextElementSibling?.textContent; if (text) void navigator.clipboard.writeText(text); }}><Icon name="copy" size={13} />复制</button></div><pre>{children}</pre></div>,
-};
+interface MediaContextValue {
+  resolved: Map<string, ResolvedFileInfo>;
+  onOpenFile?: (file: ResolvedFileInfo) => void;
+  onPreviewDataImage?: (src: string, mimeType: string) => void;
+}
+const MediaContext = createContext<MediaContextValue>({ resolved: new Map() });
+
+const humanSize = (size: number) => (size > 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.ceil(size / 1024))} KB`);
+const EXT_RE = /(?:^|[\s(`"'\[])((?:file:\/\/)?(?:\.{0,2}\/)?(?:[A-Za-z0-9_.\-\u4e00-\u9fff]+[/\\])*[A-Za-z0-9_.\-\u4e00-\u9fff]+\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif|mp3|wav|ogg|oga|m4a|aac|flac|opus|weba|mp4|m4v|webm|mov|ogv|mkv|pdf|md|markdown|mdx|txt|json|csv|tsv|html?|css|scss|ya?ml|toml|xml|sql|sh|py|ts|tsx|js|jsx|zip|tar|gz|tgz|7z|log))(?=$|[\s)`"',;:\]!?。，；：])/gi;
+const MD_LINK_RE = /!?\[[^\]]*\]\(([^)\s]+)\)/g;
+
+function normalizeCandidate(raw: string): string | undefined {
+  let clean = raw.trim().replace(/^<|>$/g, '');
+  if (!clean || /^(?:https?:|mailto:|data:|javascript:|#)/i.test(clean)) return undefined;
+  clean = clean.split(/[?#]/)[0];
+  if (!clean || /^v?\d+(?:\.\d+)+$/i.test(clean)) return undefined;
+  return clean;
+}
+
+function extractCandidatePathsFromText(text: string): string[] {
+  const found: string[] = [];
+  if (!text) return found;
+  for (const m of text.matchAll(MD_LINK_RE)) {
+    const norm = normalizeCandidate(m[1]);
+    if (norm) found.push(norm);
+  }
+  for (const m of text.matchAll(EXT_RE)) {
+    const norm = normalizeCandidate(m[1]);
+    if (norm) found.push(norm);
+  }
+  return found;
+}
+
+function lookupResolved(href: string | undefined, resolved: Map<string, ResolvedFileInfo>): ResolvedFileInfo | undefined {
+  if (!href) return undefined;
+  const direct = resolved.get(href);
+  if (direct) return direct;
+  const norm = normalizeCandidate(href);
+  return norm ? resolved.get(norm) : undefined;
+}
+
+function DataImageCard({ src, mimeType, alt }: { src: string; mimeType: string; alt: string }) {
+  const { onPreviewDataImage } = useContext(MediaContext);
+  const ext = mimeType.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+  return (
+    <span className="transcript-media-card is-image">
+      <img className="message-image is-clickable" src={src} alt={alt} onClick={() => onPreviewDataImage?.(src, mimeType)} />
+      <span className="transcript-media-bar">
+        <span>{alt}</span>
+        <span className="transcript-media-actions">
+          {onPreviewDataImage && (
+            <button type="button" onClick={() => onPreviewDataImage(src, mimeType)}>
+              <Icon name="search" size={12} />预览大图
+            </button>
+          )}
+          <a href={src} download={`pi-image.${ext}`}>
+            <Icon name="arrow" size={12} />下载
+          </a>
+        </span>
+      </span>
+    </span>
+  );
+}
+
+function ResolvedMediaCard({ file, compact = false }: { file: ResolvedFileInfo; compact?: boolean }) {
+  const { onOpenFile } = useContext(MediaContext);
+  if (file.kind === 'image') {
+    return (
+      <span className={`transcript-media-card is-image ${compact ? 'is-compact' : ''}`}>
+        <img className="message-image is-clickable" src={file.inlineUrl} alt={file.name} onClick={() => onOpenFile?.(file)} />
+        <span className="transcript-media-bar">
+          <code title={file.path}>{file.path}</code>
+          <span className="transcript-media-actions">
+            {onOpenFile && <button type="button" onClick={() => onOpenFile(file)}><Icon name="search" size={12} />预览</button>}
+            <a href={file.downloadUrl} download={file.name}><Icon name="arrow" size={12} />下载</a>
+          </span>
+        </span>
+      </span>
+    );
+  }
+  if (file.kind === 'audio') {
+    return (
+      <span className="transcript-media-card is-audio">
+        <span className="transcript-media-head">
+          <Icon name="activity" size={14} />
+          <code title={file.path}>{file.path}</code>
+          <small>{humanSize(file.size)}</small>
+          <span className="transcript-media-actions">
+            {onOpenFile && <button type="button" onClick={() => onOpenFile(file)}>详情</button>}
+            <a href={file.downloadUrl} download={file.name}><Icon name="arrow" size={12} />下载</a>
+          </span>
+        </span>
+        <audio controls preload="metadata" src={file.inlineUrl} />
+      </span>
+    );
+  }
+  if (file.kind === 'video') {
+    return (
+      <span className="transcript-media-card is-video">
+        <video controls preload="metadata" src={file.inlineUrl} />
+        <span className="transcript-media-bar">
+          <code title={file.path}>{file.path}</code>
+          <small>{humanSize(file.size)}</small>
+          <span className="transcript-media-actions">
+            {onOpenFile && <button type="button" onClick={() => onOpenFile(file)}><Icon name="search" size={12} />放大</button>}
+            <a href={file.downloadUrl} download={file.name}><Icon name="arrow" size={12} />下载</a>
+          </span>
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className="transcript-file-card">
+      <Icon name="file" size={15} />
+      <span className="transcript-file-meta">
+        <strong title={file.path}>{file.name}</strong>
+        <small>{file.path} · {humanSize(file.size)}</small>
+      </span>
+      <span className="transcript-media-actions">
+        {onOpenFile && (
+          <button type="button" onClick={() => onOpenFile(file)}>
+            <Icon name="search" size={12} />预览
+          </button>
+        )}
+        <a href={file.downloadUrl} download={file.name}>
+          <Icon name="arrow" size={12} />下载
+        </a>
+      </span>
+    </span>
+  );
+}
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{text}</ReactMarkdown>;
+  const { resolved, onOpenFile } = useContext(MediaContext);
+  const components = useMemo(() => ({
+    a: ({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
+      const file = lookupResolved(href, resolved);
+      if (file) {
+        return (
+          <span className="transcript-file-pill">
+            <button type="button" className="transcript-file-link" title={`预览 ${file.path}`} onClick={() => onOpenFile?.(file)}>
+              <Icon name={file.kind === 'audio' ? 'activity' : file.kind === 'video' ? 'spark' : 'file'} size={12} />
+              <span>{children}</span>
+            </button>
+            <a className="transcript-file-dl" href={file.downloadUrl} download={file.name} title={`下载 ${file.name}`}>
+              <Icon name="arrow" size={11} />
+            </a>
+          </span>
+        );
+      }
+      return <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+    },
+    img: ({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLImageElement>) => {
+      const file = lookupResolved(src, resolved);
+      if (file) return <ResolvedMediaCard file={file} />;
+      if (src && /^data:image\//i.test(src)) return <DataImageCard src={src} mimeType={src.slice(5, src.indexOf(';')) || 'image/png'} alt={alt || '图片'} />;
+      return <img {...props} src={src} alt={alt} />;
+    },
+    pre: ({ children }: React.HTMLAttributes<HTMLPreElement>) => <div className="code-block"><div className="code-bar"><span>代码</span><button title="复制代码" onClick={event => { const text = event.currentTarget.parentElement?.nextElementSibling?.textContent; if (text) void navigator.clipboard.writeText(text); }}><Icon name="copy" size={13} />复制</button></div><pre>{children}</pre></div>,
+  }), [resolved, onOpenFile]);
+  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{text}</ReactMarkdown>;
 });
 
 function Block({ block }: { block: ContentBlock }) {
   if (block.type === 'text') return <Markdown text={block.text ?? ''} />;
   if (block.type === 'thinking') return <details className="thinking"><summary><span className="thinking-dot" />思考过程</summary><div><Markdown text={block.thinking ?? ''} /></div></details>;
-  if (block.type === 'image' && block.data) return <img className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="会话附件" />;
+  if (block.type === 'image' && block.data) return <DataImageCard src={`data:${block.mimeType};base64,${block.data}`} mimeType={String(block.mimeType ?? 'image/png')} alt="会话图片" />;
   if (block.type === 'toolCall') return <details className="tool-call"><summary><Icon name="terminal" size={15} /><strong>{block.name}</strong><span>工具调用</span><Icon name="down" size={13} /></summary><pre>{JSON.stringify(block.arguments, null, 2)}</pre></details>;
   return <details className="tool-call"><summary>{block.type}</summary><pre>{JSON.stringify(block, null, 2)}</pre></details>;
 }
@@ -159,7 +313,7 @@ function ToolResultBody({ message }: { message: TranscriptMessage }) {
     {typeof content === 'string'
       ? (looksLikeUnifiedDiff(content) ? <DiffViewer patch={content} compact /> : <pre>{content}</pre>)
       : (content ?? []).map((block, i) => block.type === 'image' && block.data
-        ? <img key={i} className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="工具结果图片" />
+        ? <DataImageCard key={i} src={`data:${block.mimeType};base64,${block.data}`} mimeType={String(block.mimeType ?? 'image/png')} alt="工具结果图片" />
         : (block.text && looksLikeUnifiedDiff(block.text) ? <DiffViewer key={i} patch={block.text} compact /> : <pre key={i}>{block.text ?? JSON.stringify(block, null, 2)}</pre>))}
   </div>;
 }
@@ -259,10 +413,39 @@ const AgentLoops = memo(function AgentLoops({ messages, results, streaming }: { 
   </details>;
 });
 
-export const Message = memo(function Message({ message, tail, task, canAct, regenerateEntryId, forkEntryId, onRegenerate, onFork, onEdit }: {
-  message: TranscriptMessage; tail?: boolean; task?: TaskUsage; canAct?: boolean; regenerateEntryId?: string; forkEntryId?: string;
+function messageAttachmentsOf(message: TranscriptMessage, turnFiles: ResolvedFileInfo[], resolved: Map<string, ResolvedFileInfo>): ResolvedFileInfo[] {
+  const embedded = new Set<string>();
+  const mentioned = new Map<string, ResolvedFileInfo>();
+  const texts: string[] = [];
+  if (typeof message.content === 'string') texts.push(message.content);
+  else if (Array.isArray(message.content)) {
+    for (const block of message.content) {
+      if (block.type === 'text' && block.text) texts.push(block.text);
+    }
+  }
+  for (const text of texts) {
+    for (const m of text.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)) {
+      const f = lookupResolved(m[1], resolved);
+      if (f) embedded.add(f.path);
+    }
+    for (const cand of extractCandidatePathsFromText(text)) {
+      const f = lookupResolved(cand, resolved);
+      if (f && !embedded.has(f.path)) mentioned.set(f.path, f);
+    }
+  }
+  for (const f of turnFiles) {
+    if (!embedded.has(f.path) && (f.kind === 'image' || f.kind === 'audio' || f.kind === 'video' || f.kind === 'pdf')) {
+      mentioned.set(f.path, f);
+    }
+  }
+  return [...mentioned.values()];
+}
+
+export const Message = memo(function Message({ message, tail, task, turnFiles = [], canAct, regenerateEntryId, forkEntryId, onRegenerate, onFork, onEdit }: {
+  message: TranscriptMessage; tail?: boolean; task?: TaskUsage; turnFiles?: ResolvedFileInfo[]; canAct?: boolean; regenerateEntryId?: string; forkEntryId?: string;
   onRegenerate?: (entryId: string) => void; onFork?: (entryId: string) => void; onEdit?: (entryId: string, text: string) => void;
 }) {
+  const { resolved } = useContext(MediaContext);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
@@ -284,6 +467,7 @@ export const Message = memo(function Message({ message, tail, task, canAct, rege
     if (!text) return;
     void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); });
   };
+  const attachments = !isUser && message.role === 'assistant' ? messageAttachmentsOf(message, turnFiles, resolved) : [];
   return <article className={`message ${isUser ? 'user-message' : 'assistant-message'}`}>
     <div className={`avatar ${isUser ? 'user-avatar' : ''}`}>{isUser ? '你' : 'π'}</div>
     <div className="message-body"><div className="message-label"><strong>{isUser ? '你' : message.customType ?? 'Pi'}</strong>{message.timestamp && <time>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}{editable && !editing && <button type="button" className="message-edit" title="编辑消息并创建新分支" onClick={startEdit}>编辑</button>}{!isUser && !tail && messageText(message) && <button type="button" className="message-edit" title="复制回复内容" onClick={copyMessage}>{copied ? '已复制' : '复制'}</button>}</div>
@@ -291,24 +475,187 @@ export const Message = memo(function Message({ message, tail, task, canAct, rege
         <textarea className="message-edit-area" value={draft} onChange={event => setDraft(event.target.value)} rows={Math.min(12, Math.max(3, draft.split('\n').length))} autoFocus aria-label="编辑消息" />
         <div className="message-edit-actions"><span>保存后会创建新分支，原消息保留。</span><button type="button" className="secondary small" onClick={cancelEdit}>取消</button><button type="button" className="primary small" disabled={!draft.trim()} onClick={saveEdit}>保存并重发</button></div>
       </div> : <div className="markdown">{typeof message.content === 'string' ? <Markdown text={message.content} /> : message.content.map((block, i) => <Block key={i} block={block} />)}{typeof message.errorMessage === 'string' && <div className="form-error">{message.errorMessage}</div>}{message.stopReason === 'aborted' && <p className="muted">已中止</p>}{tail && <span className="stream-cursor" />}</div>}
+      {attachments.length > 0 && <div className="transcript-attachments-strip">{attachments.map(file => <ResolvedMediaCard key={file.path} file={file} compact />)}</div>}
       {!isUser && message.role === 'assistant' && !tail && task && <TaskUsageFooter task={task} canAct={canAct} regenerateEntryId={regenerateEntryId} forkEntryId={forkEntryId} onRegenerate={onRegenerate} onFork={onFork} />}
     </div>
   </article>;
 });
 
-export default function Transcript({ messages, streaming, canAct, onRegenerate, onEdit, onFork }: {
-  messages: TranscriptMessage[]; streaming?: boolean; canAct?: boolean;
-  onRegenerate?: (entryId: string) => void; onEdit?: (entryId: string, text: string) => void; onFork?: (entryId: string) => void;
+const DEFAULT_HISTORY_LIMIT = 80;
+
+export default function Transcript({
+  messages,
+  streaming,
+  canAct,
+  sessionKey,
+  workspaceId,
+  scrollContainerRef,
+  stickRef,
+  programmaticScrollRef,
+  resolveFiles,
+  onOpenFile,
+  onPreviewDataImage,
+  onRegenerate,
+  onEdit,
+  onFork,
+}: {
+  messages: TranscriptMessage[];
+  streaming?: boolean;
+  canAct?: boolean;
+  sessionKey?: string;
+  workspaceId?: string;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
+  stickRef?: React.MutableRefObject<boolean>;
+  programmaticScrollRef?: React.MutableRefObject<boolean>;
+  resolveFiles?: (paths: string[]) => Promise<ResolvedFileInfo[]>;
+  onOpenFile?: (file: ResolvedFileInfo) => void;
+  onPreviewDataImage?: (src: string, mimeType: string) => void;
+  onRegenerate?: (entryId: string) => void;
+  onEdit?: (entryId: string, text: string) => void;
+  onFork?: (entryId: string) => void;
 }) {
-  const [limit, setLimit] = useState(100);
+  const [limit, setLimit] = useState(DEFAULT_HISTORY_LIMIT);
+  const [resolvedMap, setResolvedMap] = useState<Map<string, ResolvedFileInfo>>(() => new Map());
+  const triedCacheRef = useRef<Set<string>>(new Set());
+  const anchorRef = useRef<{ scrollHeight: number; scrollTop: number } | undefined>(undefined);
+  const lastLoadRef = useRef(0);
+
+  useEffect(() => {
+    setLimit(DEFAULT_HISTORY_LIMIT);
+    anchorRef.current = undefined;
+  }, [sessionKey]);
+
+  useEffect(() => {
+    triedCacheRef.current.clear();
+    setResolvedMap(new Map());
+  }, [workspaceId]);
+
+  const hasOlder = messages.length > limit;
   const shown = useMemo(() => messages.slice(-limit), [messages, limit]);
+
+  const triggerLoadOlder = useCallback(() => {
+    if (messages.length <= limit) return;
+    const now = Date.now();
+    if (now - lastLoadRef.current < 260) return;
+    lastLoadRef.current = now;
+    const el = scrollContainerRef?.current;
+    if (el) anchorRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop };
+    setLimit(prev => prev + DEFAULT_HISTORY_LIMIT);
+  }, [messages.length, limit, scrollContainerRef]);
+
+  useLayoutEffect(() => {
+    const el = scrollContainerRef?.current;
+    const anchor = anchorRef.current;
+    if (!el || !anchor) return;
+    anchorRef.current = undefined;
+    const delta = el.scrollHeight - anchor.scrollHeight;
+    if (delta > 0) {
+      if (programmaticScrollRef) programmaticScrollRef.current = true;
+      el.scrollTop = anchor.scrollTop + delta;
+      requestAnimationFrame(() => {
+        if (programmaticScrollRef) programmaticScrollRef.current = false;
+      });
+    }
+  }, [limit, scrollContainerRef, programmaticScrollRef]);
+
+  useEffect(() => {
+    const el = scrollContainerRef?.current;
+    if (!el || !hasOlder) return;
+    let touchStartY: number | null = null;
+    const onScroll = () => {
+      if (programmaticScrollRef?.current || stickRef?.current) return;
+      if (el.scrollTop <= 36) triggerLoadOlder();
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (programmaticScrollRef?.current) return;
+      if (el.scrollTop <= 4 && e.deltaY < -6) triggerLoadOlder();
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartY = e.touches.length === 1 ? e.touches[0].clientY : null;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (programmaticScrollRef?.current || touchStartY === null || e.touches.length !== 1) return;
+      if (el.scrollTop <= 4 && e.touches[0].clientY - touchStartY > 28) {
+        touchStartY = null;
+        triggerLoadOlder();
+      }
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+    };
+  }, [scrollContainerRef, stickRef, programmaticScrollRef, hasOlder, triggerLoadOlder]);
+
+  useEffect(() => {
+    if (!workspaceId || !resolveFiles) return;
+    const candidates: string[] = [];
+    for (const msg of shown) {
+      if (typeof msg.content === 'string') {
+        candidates.push(...extractCandidatePathsFromText(msg.content));
+      } else if (Array.isArray(msg.content)) {
+        for (const block of msg.content) {
+          if (block.type === 'text' && block.text) candidates.push(...extractCandidatePathsFromText(block.text));
+          else if (block.type === 'toolCall' && block.arguments && typeof block.arguments === 'object') {
+            const p = (block.arguments as Record<string, unknown>).path;
+            if (typeof p === 'string') {
+              const norm = normalizeCandidate(p);
+              if (norm) candidates.push(norm);
+            }
+          }
+        }
+      }
+    }
+    const uncached = [...new Set(candidates)].filter(c => !triedCacheRef.current.has(workspaceId + ':' + c));
+    if (!uncached.length) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      for (const item of uncached.slice(0, 60)) triedCacheRef.current.add(workspaceId + ':' + item);
+      void resolveFiles(uncached.slice(0, 60)).then(items => {
+        if (!active || !items.length) return;
+        setResolvedMap(prev => {
+          const next = new Map(prev);
+          for (const item of items) {
+            next.set(item.requested, item);
+            next.set(item.path, item);
+          }
+          return next;
+        });
+      }).catch(() => {});
+    }, streaming ? 250 : 40);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [shown, workspaceId, resolveFiles, streaming]);
+
   const { items, results } = useMemo(() => {
     const activeAssistant = shown.findLastIndex(message => message.role === 'assistant');
     const activeMessage = activeAssistant >= 0 ? shown[activeAssistant] : undefined;
     const toolResults = new Map<string, TranscriptMessage>();
     for (const message of shown) if (message.role === 'toolResult' && message.toolCallId) toolResults.set(String(message.toolCallId), message);
 
-    type Item = { kind: 'group'; messages: TranscriptMessage[]; active: boolean } | { kind: 'message'; message: TranscriptMessage; active: boolean; task?: TaskUsage; regenerateEntryId?: string; forkEntryId?: string };
+    const turnProducedFiles = (msgs: TranscriptMessage[]): ResolvedFileInfo[] => {
+      const files = new Map<string, ResolvedFileInfo>();
+      for (const m of msgs) {
+        if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
+        for (const b of m.content) {
+          if (b.type === 'toolCall' && (b.name === 'write' || b.name === 'edit') && b.arguments && typeof b.arguments === 'object') {
+            const p = (b.arguments as Record<string, unknown>).path;
+            const resolved = typeof p === 'string' ? lookupResolved(p, resolvedMap) : undefined;
+            if (resolved) files.set(resolved.path, resolved);
+          }
+        }
+      }
+      return [...files.values()];
+    };
+
+    type Item = { kind: 'group'; messages: TranscriptMessage[]; active: boolean } | { kind: 'message'; message: TranscriptMessage; active: boolean; task?: TaskUsage; turnFiles?: ResolvedFileInfo[]; regenerateEntryId?: string; forkEntryId?: string };
     const built: Item[] = [];
     let turn: TranscriptMessage[] = [];
     let lastUserEntryId: string | undefined;
@@ -332,7 +679,7 @@ export default function Transcript({ messages, streaming, canAct, onRegenerate, 
       }
       if (fold.length && fold.some(message => message.role === 'assistant')) built.push({ kind: 'group', messages: fold, active: turnActive });
       else for (const message of fold) built.push({ kind: 'message', message, active: false });
-      if (visible) built.push({ kind: 'message', message: visible, active: finalIsActive, task: taskUsage(turn), regenerateEntryId: lastUserEntryId, forkEntryId: visible.entryId ? String(visible.entryId) : undefined });
+      if (visible) built.push({ kind: 'message', message: visible, active: finalIsActive, task: taskUsage(turn), turnFiles: turnProducedFiles(turn), regenerateEntryId: lastUserEntryId, forkEntryId: visible.entryId ? String(visible.entryId) : undefined });
       turn = [];
     };
     for (const message of shown) {
@@ -343,9 +690,26 @@ export default function Transcript({ messages, streaming, canAct, onRegenerate, 
     }
     flushTurn();
     return { items: built, results: toolResults };
-  }, [shown]);
+  }, [shown, resolvedMap]);
 
-  return <div className="transcript-inner">{messages.length > limit && <button className="load-older" onClick={() => setLimit(limit + 100)}>显示更早的 {Math.min(messages.length - limit, 100)} 条记录</button>}{items.map((item, i) => item.kind === 'group'
-    ? <AgentLoops key={`group:${String(item.messages[0].entryId ?? i)}`} messages={item.messages} results={results} streaming={streaming && item.active} />
-    : <Message key={`message:${String(item.message.entryId ?? `${item.message.timestamp}-${i}-${item.message.role}`)}`} message={item.message} task={item.task} canAct={canAct} regenerateEntryId={item.regenerateEntryId} forkEntryId={item.forkEntryId} onRegenerate={onRegenerate} onFork={onFork} onEdit={onEdit} tail={streaming && item.active && item.message.role === 'assistant'} />)}</div>;
+  const mediaValue = useMemo(() => ({ resolved: resolvedMap, onOpenFile, onPreviewDataImage }), [resolvedMap, onOpenFile, onPreviewDataImage]);
+  const remainingOlder = Math.max(0, messages.length - limit);
+  const nextBatch = Math.min(remainingOlder, DEFAULT_HISTORY_LIMIT);
+
+  return (
+    <MediaContext.Provider value={mediaValue}>
+      <div className="transcript-inner">
+        {hasOlder && (
+          <button type="button" className="load-older" onClick={triggerLoadOlder}>
+            <Icon name="arrow" size={13} />
+            <span>点击或继续上拉加载更早的 {nextBatch} 条记录</span>
+            <small>剩余 {remainingOlder} 条</small>
+          </button>
+        )}
+        {items.map((item, i) => item.kind === 'group'
+          ? <AgentLoops key={`group:${String(item.messages[0].entryId ?? i)}`} messages={item.messages} results={results} streaming={streaming && item.active} />
+          : <Message key={`message:${String(item.message.entryId ?? `${item.message.timestamp}-${i}-${item.message.role}`)}`} message={item.message} task={item.task} turnFiles={item.turnFiles} canAct={canAct} regenerateEntryId={item.regenerateEntryId} forkEntryId={item.forkEntryId} onRegenerate={onRegenerate} onFork={onFork} onEdit={onEdit} tail={streaming && item.active && item.message.role === 'assistant'} />)}
+      </div>
+    </MediaContext.Provider>
+  );
 }

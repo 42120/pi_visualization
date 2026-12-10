@@ -14,6 +14,11 @@ let runtimeId='';let closed=false;let initializing=true;let poll:ReturnType<type
 let statuses:Record<string,string>={};let widgets:Record<string,string[]>={};let diagnostics:string[]=[];let error:string|undefined;
 type RenderComponent={render?:(width:number)=>string[];handleInput?:(data:string)=>void;dispose?:()=>void;invalidate?:()=>void};
 const VIRTUAL_TUI_WIDTH=84;
+const WEBUI_MEDIA_PROMPT=`[Pi WebUI File & Media Presentation]
+When creating, generating, or referencing files for the user (images, audio, video, PDFs, reports, archives, or code files):
+- Prefer saving output files inside the active workspace directory (or a subfolder within it).
+- Reference them using standard relative Markdown links such as ![caption](path/to/image.png) or [label](path/to/file.ext).
+- Pi WebUI automatically renders inline image previews, interactive audio/video players, document previews, and direct download actions for workspace files.`;
 const stripAnsi=(text:string)=>text.replace(/\x1b\[[0-9;]*m/g,'');
 const widgetComponents=new Map<string,RenderComponent>();
 let customHeader:RenderComponent|undefined;let customFooter:RenderComponent|undefined;
@@ -271,7 +276,7 @@ async function initialize(input:{id:string;cwd:string;agentDir:string;sessionDir
     const start=SettingsManager.create(cwd,input.agentDir,{projectTrusted:false});
     const trusted=input.trust??trustStore.get(cwd)??(start.getDefaultProjectTrust()==='always');
     const settings=SettingsManager.create(cwd,input.agentDir,{projectTrusted:trusted});
-    const services=await createAgentSessionServices({cwd,agentDir:input.agentDir,settingsManager:settings,modelRuntimeSignal:AbortSignal.timeout(30000),resourceLoaderOptions:{additionalExtensionPaths:input.extensions,skillsOverride:base=>extraUserSkills(base,input.userResourceDirs??[],settings),extensionFactories:[{name:'codemode',builtin:true,replaceable:true,factory:createCodemodeExtension()},{name:'tool_search',builtin:true,replaceable:true,factory:createToolSearchExtension()},{name:'mcp',builtin:true,replaceable:true,factory:createMcpExtension()}]}});
+    const services=await createAgentSessionServices({cwd,agentDir:input.agentDir,settingsManager:settings,modelRuntimeSignal:AbortSignal.timeout(30000),resourceLoaderOptions:{additionalExtensionPaths:input.extensions,skillsOverride:base=>extraUserSkills(base,input.userResourceDirs??[],settings),appendSystemPromptOverride:base=>[...base,WEBUI_MEDIA_PROMPT],extensionFactories:[{name:'codemode',builtin:true,replaceable:true,factory:createCodemodeExtension()},{name:'tool_search',builtin:true,replaceable:true,factory:createToolSearchExtension()},{name:'mcp',builtin:true,replaceable:true,factory:createMcpExtension()}]}});
     const created=await createAgentSessionFromServices({services,sessionManager,sessionStartEvent});
     return{...created,services,diagnostics:services.diagnostics};
   };

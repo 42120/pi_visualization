@@ -423,4 +423,29 @@ test('file preview (svg source) and workspace git diff viewer endpoint', {timeou
   assert.equal(singleDiff.files.length, 1);
   assert.equal(singleDiff.files[0].path, 'tracked.txt');
   await assert.rejects(f.client.files.diff(f.workspace.id, '../outside.txt'), e => e.code === 'PATH_OUTSIDE_WORKSPACE');
+
+  await writeFile(join(f.cwd, 'clip.mp3'), Buffer.from('0123456789abcdef'));
+  await writeFile(join(f.cwd, 'movie.mp4'), Buffer.from('mp4bytes-sample'));
+  await writeFile(join(f.cwd, 'report.pdf'), Buffer.from('%PDF-1.4\n'));
+  const resolved = await f.client.files.resolve(f.workspace.id, [
+    'clip.mp3',
+    `file://${join(f.cwd, 'movie.mp4')}`,
+    'report.pdf',
+    'missing.txt',
+    '../outside.txt',
+  ]);
+  assert.equal(resolved.length, 3);
+  assert.equal(resolved.find(x => x.path === 'clip.mp3')?.kind, 'audio');
+  assert.equal(resolved.find(x => x.path === 'movie.mp4')?.kind, 'video');
+  assert.equal(resolved.find(x => x.path === 'report.pdf')?.kind, 'pdf');
+
+  const audioInfo = resolved.find(x => x.path === 'clip.mp3');
+  const { token: mediaToken } = await createWorkbenchClient({ baseUrl: f.host.url }).connect(f.host.auth.bootstrap, 'Range test');
+  const rangeRes = await fetch(f.host.url + audioInfo.inlineUrl, {
+    headers: { authorization: 'Bearer ' + mediaToken, range: 'bytes=2-6' },
+  });
+  assert.equal(rangeRes.status, 206);
+  assert.equal(rangeRes.headers.get('content-type'), 'audio/mpeg');
+  assert.equal(rangeRes.headers.get('content-range'), 'bytes 2-6/16');
+  assert.equal(await rangeRes.text(), '23456');
 });

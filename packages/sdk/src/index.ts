@@ -1,5 +1,5 @@
 export * from './protocol.js';
-import type { HostInfo, Workspace, Directory, SessionInfo, SessionPreview, RuntimeSnapshot, HostEvent, OpenSessionInput, SubmitInput, Receipt, Device, Scope, FilePage, FileContent, WorkspaceDiff, AuthProvider, ResourceCatalog, ResourceDocument, ResourceVersion, ConfigurationInfo, ConfigurationSaveInput, ApiKeyInfo, AuthMethodsInfo, AuthSecurityInfo, TotpSetupInfo, HostNetworkConfig, HostNetworkStatus } from './protocol.js';
+import type { HostInfo, Workspace, Directory, SessionInfo, SessionPreview, RuntimeSnapshot, HostEvent, OpenSessionInput, SubmitInput, Receipt, Device, Scope, FilePage, FileContent, ResolvedFileInfo, WorkspaceDiff, AuthProvider, ResourceCatalog, ResourceDocument, ResourceVersion, ConfigurationInfo, ConfigurationSaveInput, ApiKeyInfo, AuthMethodsInfo, AuthSecurityInfo, TotpSetupInfo, HostNetworkConfig, HostNetworkStatus } from './protocol.js';
 
 export class WorkbenchError extends Error {
   constructor(public code: string, message: string, public details?: unknown) { super(message); this.name = 'WorkbenchError'; }
@@ -60,7 +60,7 @@ export class WorkbenchClient {
     createKey: (name: string, scopes: Scope[]) => this.request<ApiKeyInfo & { key: string }>('/auth/keys', {name, scopes}),
     revokeKey: (id: string) => this.request('/auth/keys/' + encodeURIComponent(id), undefined, 'DELETE'),
   };
-  files = { list: (workspaceId: string, path = '') => this.request<FilePage>('/files?workspaceId=' + workspaceId + '&path=' + encodeURIComponent(path)), read: (workspaceId: string, path: string) => this.request<FileContent>('/file?workspaceId=' + workspaceId + '&path=' + encodeURIComponent(path)), diff: (workspaceId: string, path?: string) => this.request<WorkspaceDiff>('/diff?workspaceId=' + encodeURIComponent(workspaceId) + (path ? '&path=' + encodeURIComponent(path) : '')) };
+  files = { list: (workspaceId: string, path = '') => this.request<FilePage>('/files?workspaceId=' + workspaceId + '&path=' + encodeURIComponent(path)), read: (workspaceId: string, path: string) => this.request<FileContent>('/file?workspaceId=' + workspaceId + '&path=' + encodeURIComponent(path)), diff: (workspaceId: string, path?: string) => this.request<WorkspaceDiff>('/diff?workspaceId=' + encodeURIComponent(workspaceId) + (path ? '&path=' + encodeURIComponent(path) : '')), resolve: (workspaceId: string, paths: string[]) => this.request<ResolvedFileInfo[]>('/files/resolve', { workspaceId, paths }) };
   resources = {
     list: (workspaceId: string, runtimeId?: string) => this.request<ResourceCatalog>('/resources?workspaceId=' + encodeURIComponent(workspaceId) + (runtimeId ? '&runtimeId=' + encodeURIComponent(runtimeId) : '')),
     read: (workspaceId: string, id: string) => this.request<ResourceDocument>('/resources/' + encodeURIComponent(id) + '?workspaceId=' + encodeURIComponent(workspaceId)),

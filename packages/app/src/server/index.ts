@@ -1,6 +1,6 @@
 import {createServer as createHttpServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {createServer as createHttpsServer} from 'node:https';
-import {readFileSync,existsSync,createReadStream,unlinkSync} from 'node:fs';
+import {readFileSync,existsSync,createReadStream,unlinkSync,statSync} from 'node:fs';
 import {realpath} from 'node:fs/promises';
 import {homedir,hostname} from 'node:os';
 import {resolve,join,dirname,extname,basename} from 'node:path';
@@ -185,10 +185,42 @@ export async function startServer(options:StartServerOptions={}){
           json(res,200,auth.list());return;
         }
         if(parts[0]==='events'&&parts[1]==='ticket'&&method==='POST'){json(res,200,{ticket:auth.ticket(device)});return;}
+        if(parts[0]==='files'&&parts[1]==='resolve'&&method==='POST'){const input=await body(req);assert(Array.isArray(input.paths),'INVALID_ARGUMENT','Paths must be an array.');json(res,200,await catalog.resolveFiles(string(input.workspaceId,'workspace'),input.paths as string[]));return;}
         if(parts[0]==='files'&&method==='GET'){json(res,200,await catalog.files(url.searchParams.get('workspaceId')??'',url.searchParams.get('path')??''));return;}
         if(parts[0]==='file'&&method==='GET'){json(res,200,await catalog.readFile(url.searchParams.get('workspaceId')??'',url.searchParams.get('path')??''));return;}
         if(parts[0]==='diff'&&method==='GET'){json(res,200,await catalog.diff(url.searchParams.get('workspaceId')??'',url.searchParams.get('path')||undefined));return;}
-        if(parts[0]==='download'&&method==='GET'){const{full}=await catalog.filePath(url.searchParams.get('workspaceId')??'',url.searchParams.get('path')??'');assert(!inside(stateDir,full),'PRIVATE_PATH','Application private state is not a downloadable artifact.',403);const inline=url.searchParams.get('inline')==='1';const ext=extname(full).toLowerCase();const inlineImage:Record<string,string>={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif'};res.writeHead(200,{'content-type':inline&&inlineImage[ext]?inlineImage[ext]:'application/octet-stream','content-disposition':inline&&inlineImage[ext]?'inline':"attachment; filename*=UTF-8''"+encodeURIComponent(basename(full)),'x-content-type-options':'nosniff','content-security-policy':"sandbox; default-src 'none'",'cache-control':'no-store'});createReadStream(full).on('error',()=>res.destroy()).pipe(res);return;}
+        if(parts[0]==='download'&&(method==='GET'||method==='HEAD')){
+          const{full}=await catalog.filePath(url.searchParams.get('workspaceId')??'',url.searchParams.get('path')??'');
+          assert(!inside(stateDir,full),'PRIVATE_PATH','Application private state is not a downloadable artifact.',403);
+          const inline=url.searchParams.get('inline')==='1';const ext=extname(full).toLowerCase();
+          const inlineMimes:Record<string,string>={
+            '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.svg':'image/svg+xml','.bmp':'image/bmp','.ico':'image/x-icon','.avif':'image/avif',
+            '.mp3':'audio/mpeg','.wav':'audio/wav','.ogg':'audio/ogg','.oga':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac','.opus':'audio/opus','.weba':'audio/webm',
+            '.mp4':'video/mp4','.m4v':'video/mp4','.webm':'video/webm','.mov':'video/quicktime','.ogv':'video/ogg','.mkv':'video/x-matroska',
+            '.pdf':'application/pdf',
+          };
+          const mime=inline&&inlineMimes[ext]?inlineMimes[ext]:'application/octet-stream';
+          const isPdf=inline&&ext==='.pdf';
+          if(isPdf)res.setHeader('x-frame-options','SAMEORIGIN');
+          const total=statSync(full).size;const rangeHeader=req.headers.range;
+          const headers:Record<string,string|number>={
+            'content-type':mime,
+            'content-disposition':inline&&inlineMimes[ext]?'inline':"attachment; filename*=UTF-8''"+encodeURIComponent(basename(full)),
+            'x-content-type-options':'nosniff',
+            'accept-ranges':'bytes',
+            'content-security-policy':isPdf?"default-src 'self'; object-src 'self'; frame-ancestors 'self'":"sandbox; default-src 'none'",
+            'cache-control':'no-store',
+          };
+          if(typeof rangeHeader==='string'&&rangeHeader.startsWith('bytes=')&&total>0){
+            const[rawStart,rawEnd]=rangeHeader.slice(6).split(',')[0].split('-');
+            let start=rawStart===''?Math.max(0,total-Number(rawEnd)):Number(rawStart);
+            let end=rawStart===''?total-1:(rawEnd===''?total-1:Number(rawEnd));
+            if(Number.isNaN(start)||Number.isNaN(end)||start<0||end>=total||start>end){res.writeHead(416,{'content-range':'bytes */'+total});res.end();return;}
+            headers['content-range']='bytes '+start+'-'+end+'/'+total;headers['content-length']=end-start+1;
+            res.writeHead(206,headers);if(method==='HEAD')res.end();else createReadStream(full,{start,end}).on('error',()=>res.destroy()).pipe(res);return;
+          }
+          headers['content-length']=total;res.writeHead(200,headers);if(method==='HEAD')res.end();else createReadStream(full).on('error',()=>res.destroy()).pipe(res);return;
+        }
         throw new ApiError('NOT_FOUND','API route not found.',404);
       }
       assert(method==='GET'||method==='HEAD','METHOD_NOT_ALLOWED','Method not allowed.',405);

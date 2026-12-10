@@ -6,7 +6,7 @@ import {basename,dirname,join,resolve,relative,isAbsolute,sep} from 'node:path';
 import {promisify} from 'node:util';
 import {SessionManager,SettingsManager,ProjectTrustStore,hasTrustRequiringProjectResources,parseSessionEntries,CURRENT_SESSION_VERSION,sessionEntryToContextMessages} from '@earendil-works/pi-coding-agent';
 import type {SessionEntry,FileEntry} from '@earendil-works/pi-coding-agent';
-import type {Workspace,SessionInfo,SessionPreview,Directory,TranscriptMessage,TreeNode,FilePage,FileContent,WorkspaceDiff,DiffEntry,DiffFileStatus} from '@pi-webui/sdk/protocol';
+import type {Workspace,SessionInfo,SessionPreview,Directory,TranscriptMessage,TreeNode,FilePage,FileContent,FileKind,ResolvedFileInfo,WorkspaceDiff,DiffEntry,DiffFileStatus} from '@pi-webui/sdk/protocol';
 const execFileAsync=promisify(execFile);
 import {Store} from '../server/store.js';
 import {assert,ApiError} from '../server/errors.js';
@@ -111,13 +111,45 @@ export class Catalog {
     for(const d of items.filter(d=>!['node_modules','.git','.ssh','.aws','.gnupg','.codex'].includes(d.name)).slice(0,1000)){try{const s=await stat(join(full,d.name));entries.push({name:d.name,path:join(rel,d.name),type:d.isDirectory()?'directory' as const:'file' as const,size:s.size});}catch{}}
     return{path:rel,entries:entries.sort((a,b)=>a.type.localeCompare(b.type)||a.name.localeCompare(b.name))};
   }
+  private fileMeta(path:string):{mimeType:string;kind:FileKind;binary:boolean}{
+    const ext=path.split('.').pop()?.toLowerCase()??'';
+    const images:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',svg:'image/svg+xml',bmp:'image/bmp',ico:'image/x-icon',avif:'image/avif'};
+    const audio:Record<string,string>={mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',oga:'audio/ogg',m4a:'audio/mp4',aac:'audio/aac',flac:'audio/flac',opus:'audio/opus',weba:'audio/webm'};
+    const video:Record<string,string>={mp4:'video/mp4',m4v:'video/mp4',webm:'video/webm',mov:'video/quicktime',ogv:'video/ogg',mkv:'video/x-matroska'};
+    if(images[ext])return{mimeType:images[ext],kind:'image',binary:ext!=='svg'};
+    if(audio[ext])return{mimeType:audio[ext],kind:'audio',binary:true};
+    if(video[ext])return{mimeType:video[ext],kind:'video',binary:true};
+    if(ext==='pdf')return{mimeType:'application/pdf',kind:'pdf',binary:true};
+    const archives=new Set(['zip','gz','tar','tgz','7z','rar','bz2','xz','woff','woff2','ttf','otf','eot','exe','dll','so','dylib','wasm','bin','sqlite','db','pyc','doc','docx','xls','xlsx','ppt','pptx']);
+    if(archives.has(ext))return{mimeType:'application/octet-stream',kind:'binary',binary:true};
+    return{mimeType:'text/plain',kind:'text',binary:false};
+  }
   async readFile(workspaceId:string,path:string):Promise<FileContent>{
     const{full,rel}=await this.filePath(workspaceId,path);const s=await stat(full);assert(s.isFile(),'NOT_A_FILE','Select a file.');
-    const ext=full.split('.').pop()?.toLowerCase();const image:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',svg:'image/svg+xml',pdf:'application/pdf'};
-    const binary=new Set(['png','jpg','jpeg','webp','gif','pdf']);
-    const mimeType=image[ext??'']??'text/plain';const downloadUrl='/api/v1/download?workspaceId='+workspaceId+'&path='+encodeURIComponent(rel);
-    const content=s.size<2*1024*1024&&!binary.has(ext??'')?readFileSync(full,'utf8'):undefined;
+    const{mimeType,binary}=this.fileMeta(full);
+    const downloadUrl='/api/v1/download?workspaceId='+workspaceId+'&path='+encodeURIComponent(rel);
+    const content=s.size<2*1024*1024&&!binary?readFileSync(full,'utf8'):undefined;
     return{path:rel,mimeType,size:s.size,content:content?.includes('\u0000')?undefined:content?.slice(0,200000),truncated:(content?.length??0)>200000,downloadUrl};
+  }
+  async resolveFiles(workspaceId:string,paths:string[]):Promise<ResolvedFileInfo[]>{
+    const out:ResolvedFileInfo[]=[];const seen=new Set<string>();
+    for(const raw of paths.slice(0,60)){
+      if(typeof raw!=='string')continue;
+      let candidate=raw.trim();if(!candidate||seen.has(candidate))continue;seen.add(candidate);
+      if(/^file:\/\//i.test(candidate)){try{candidate=decodeURIComponent(new URL(candidate).pathname);}catch{continue;}}
+      candidate=candidate.split(/[?#]/)[0];
+      if(!candidate)continue;
+      try{
+        const{full,rel}=await this.filePath(workspaceId,candidate);
+        const s=await stat(full);if(!s.isFile())continue;
+        const meta=this.fileMeta(full);
+        let kind:FileKind=meta.kind;let mimeType=meta.mimeType;
+        if(kind==='text'&&s.size<=512*1024){try{if(readFileSync(full).subarray(0,4096).includes(0)){kind='binary';mimeType='application/octet-stream';}}catch{}}
+        const baseUrl='/api/v1/download?workspaceId='+encodeURIComponent(workspaceId)+'&path='+encodeURIComponent(rel);
+        out.push({requested:raw,path:rel,name:basename(full),mimeType,kind,size:s.size,downloadUrl:baseUrl,inlineUrl:baseUrl+'&inline=1'});
+      }catch{}
+    }
+    return out;
   }
   private async gitRun(cwd:string,args:string[]){
     const{stdout}=await execFileAsync('git',args,{cwd,timeout:4000,maxBuffer:4*1024*1024,encoding:'utf8'});

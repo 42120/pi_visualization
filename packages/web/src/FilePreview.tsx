@@ -60,7 +60,7 @@ function renderHighlightedLine(line: string, query: string) {
   return parts.length ? parts : ' ';
 }
 
-export type PreviewMode = 'code' | 'markdown' | 'image' | 'diff';
+export type PreviewMode = 'code' | 'markdown' | 'image' | 'audio' | 'video' | 'pdf' | 'diff';
 
 export default function FilePreview({
   file,
@@ -84,6 +84,11 @@ export default function FilePreview({
   const isMarkdown = /\.(md|markdown|mdx)$/i.test(file.path);
   const isSvg = file.mimeType === 'image/svg+xml';
   const isRasterImage = file.mimeType.startsWith('image/') && !isSvg;
+  const isAudio = file.mimeType.startsWith('audio/');
+  const isVideo = file.mimeType.startsWith('video/');
+  const isPdf = file.mimeType === 'application/pdf';
+  const isInlineDataUrl = file.downloadUrl.startsWith('data:');
+  const inlineSrc = isInlineDataUrl ? file.downloadUrl : `${file.downloadUrl}&inline=1`;
   const hasText = file.content !== undefined;
 
   const defaultMode: PreviewMode =
@@ -91,13 +96,19 @@ export default function FilePreview({
       ? 'diff'
       : isRasterImage
         ? 'image'
-        : isMarkdown
-          ? 'markdown'
-          : isSvg
-            ? 'image'
-            : hasText
-              ? 'code'
-              : 'diff';
+        : isAudio
+          ? 'audio'
+          : isVideo
+            ? 'video'
+            : isPdf
+              ? 'pdf'
+              : isMarkdown
+                ? 'markdown'
+                : isSvg
+                  ? 'image'
+                  : hasText
+                    ? 'code'
+                    : 'diff';
 
   const [mode, setMode] = useState<PreviewMode>(defaultMode);
   const [lineNumbers, setLineNumbers] = useState(true);
@@ -108,7 +119,7 @@ export default function FilePreview({
   useEffect(() => {
     setMode(defaultMode);
     setSearchQuery('');
-  }, [file.path, initialMode]);
+  }, [file.path, file.downloadUrl, initialMode]);
 
   const lines = useMemo(() => (file.content ? file.content.replace(/\r\n/g, '\n').split('\n') : []), [file.content]);
   const matchLines = useMemo(() => {
@@ -129,7 +140,7 @@ export default function FilePreview({
           {file.path}
         </code>
         <span className="file-meta-pill">{lang}</span>
-        <span className="file-meta-pill">{human(file.size)}</span>
+        {file.size > 0 && <span className="file-meta-pill">{human(file.size)}</span>}
         {hasText && <span className="file-meta-pill">{lines.length} 行</span>}
         {fileDiff && (
           <span className={`file-meta-pill diff-badge status-${fileDiff.status}`}>
@@ -137,14 +148,18 @@ export default function FilePreview({
           </span>
         )}
         <div className="file-meta-actions">
-          <button type="button" className="secondary small" disabled={!canOperate} onClick={() => onReference(file.path)}>
-            <Icon name="plus" size={13} />
-            引用到对话
-          </button>
-          <a className="secondary small" href={file.downloadUrl}>
-            <Icon name="arrow" size={13} />
-            下载
-          </a>
+          {!isInlineDataUrl && (
+            <button type="button" className="secondary small" disabled={!canOperate} onClick={() => onReference(file.path)}>
+              <Icon name="plus" size={13} />
+              引用到对话
+            </button>
+          )}
+          {file.downloadUrl && (
+            <a className="secondary small" href={file.downloadUrl} download={file.path.split(/[\\/]/).pop() || 'download'}>
+              <Icon name="arrow" size={13} />
+              下载
+            </a>
+          )}
         </div>
       </div>
 
@@ -165,17 +180,34 @@ export default function FilePreview({
               图像预览
             </button>
           )}
-          <button
-            type="button"
-            className={mode === 'diff' ? 'active' : ''}
-            onClick={() => {
-              setMode('diff');
-              onRefreshDiff(file.path);
-            }}
-          >
-            变更 Diff
-            {fileDiff ? ` (${fileDiff.additions + fileDiff.deletions})` : ''}
-          </button>
+          {isAudio && (
+            <button type="button" className={mode === 'audio' ? 'active' : ''} onClick={() => setMode('audio')}>
+              音频播放
+            </button>
+          )}
+          {isVideo && (
+            <button type="button" className={mode === 'video' ? 'active' : ''} onClick={() => setMode('video')}>
+              视频播放
+            </button>
+          )}
+          {isPdf && (
+            <button type="button" className={mode === 'pdf' ? 'active' : ''} onClick={() => setMode('pdf')}>
+              PDF 预览
+            </button>
+          )}
+          {!isInlineDataUrl && (
+            <button
+              type="button"
+              className={mode === 'diff' ? 'active' : ''}
+              onClick={() => {
+                setMode('diff');
+                onRefreshDiff(file.path);
+              }}
+            >
+              变更 Diff
+              {fileDiff ? ` (${fileDiff.additions + fileDiff.deletions})` : ''}
+            </button>
+          )}
         </div>
 
         {mode === 'code' && hasText && (
@@ -249,8 +281,28 @@ export default function FilePreview({
           {isSvg && file.content ? (
             <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.content)}`} alt={file.path} />
           ) : (
-            <img src={`${file.downloadUrl}&inline=1`} alt={file.path} />
+            <img src={inlineSrc} alt={file.path} />
           )}
+        </div>
+      )}
+
+      {mode === 'audio' && (
+        <div className="file-media-view">
+          <Icon name="activity" size={28} />
+          <strong>{file.path.split(/[\\/]/).pop()}</strong>
+          <audio controls preload="metadata" src={inlineSrc} />
+        </div>
+      )}
+
+      {mode === 'video' && (
+        <div className="file-media-view is-video">
+          <video controls preload="metadata" src={inlineSrc} />
+        </div>
+      )}
+
+      {mode === 'pdf' && (
+        <div className="file-pdf-view">
+          <iframe className="file-pdf-frame" src={inlineSrc} title={file.path} />
         </div>
       )}
 
@@ -278,7 +330,7 @@ export default function FilePreview({
         </div>
       )}
 
-      {!hasText && !isRasterImage && !isSvg && mode !== 'diff' && (
+      {!hasText && !isRasterImage && !isSvg && !isAudio && !isVideo && !isPdf && mode !== 'diff' && (
         <div className="empty-detail">
           <Icon name="file" size={32} />
           <p>此文件为二进制或过大文件，请下载或查看 Git 变更。</p>
