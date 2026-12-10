@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {readFile, writeFile, stat, symlink} from 'node:fs/promises';
+import {mkdir, readFile, writeFile, stat, symlink} from 'node:fs/promises';
 import {join, dirname} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {SessionManager} from '@earendil-works/pi-coding-agent';
@@ -214,7 +214,14 @@ test('session branches, custom history roots and concurrent UI runtime isolation
 
 test('existing extension suite loads under the npm host', {skip: !process.env.PI_WEBUI_TEST_EXTENSION_DIR, timeout: 90000}, async t => {
   const f = await fixture([process.env.PI_WEBUI_TEST_EXTENSION_DIR]); t.after(() => f.close());
+  await mkdir(join(f.agentDir, 'sub-agent-tasks', 'legacy-job'), {recursive: true});
+  await writeFile(join(f.agentDir, 'sub-agent-tasks', 'legacy-job', 'stale.json'), JSON.stringify({
+    version: 1, jobId: 'legacy-job', taskId: 'stale', name: 'Stale cross-session scan',
+    objective: 'Old unrelated scan', status: 'timed_out', progress: 5,
+    createdAt: Date.now() - 86400000, updatedAt: Date.now() - 86400000, revision: 1, stageReports: [], notes: [],
+  }));
   const runtime = await ready(f);
+  assert.equal(runtime.panels.length, 0, 'legacy disk-hydrated taskPanels from unrelated sessions are excluded');
   assert.ok(runtime.commands.some(c => c.name === 'work'), 'PiAgent work command');
   assert.ok(runtime.tools.some(c => c.name === 'call_capability'), 'PiAgent capability gateway');
   assert.ok(runtime.extensions.filter(e => e.path.startsWith(process.env.PI_WEBUI_TEST_EXTENSION_DIR)).length >= 5);

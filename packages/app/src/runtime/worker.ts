@@ -10,6 +10,7 @@ import {errorMessage} from '../server/errors.js';
 import {extraUserSkills} from '../resources/index.js';
 
 let runtime:AgentSessionRuntime|undefined;
+const workerStartedAt=Date.now();
 let runtimeId='';let closed=false;let initializing=true;let poll:ReturnType<typeof setInterval>|undefined;let refresh:ReturnType<typeof setTimeout>|undefined;let pendingFull=false;
 let statuses:Record<string,string>={};let widgets:Record<string,string[]>={};let diagnostics:string[]=[];let error:string|undefined;
 type RenderComponent={render?:(width:number)=>string[];handleInput?:(data:string)=>void;dispose?:()=>void;invalidate?:()=>void};
@@ -107,8 +108,36 @@ function unchanged(){
   checkpoint();
 }
 function panels():PluginPanel[]{
-  const state=(globalThis as Record<string,unknown>).__pi_agent_state as {taskPanels?:Map<string,{jobId:string;taskId:string;name:string;status:string;progress:number;currentStep?:string;summary?:string;stageReports?:{conclusion:string;detail?:string}[];notes?:{text:string}[];outputSnapshot?:string}>}|undefined;
-  return [...(state?.taskPanels?.values()??[])].map(p=>({id:p.jobId+':'+p.taskId,title:p.name,status:p.status,progress:p.progress,currentStep:p.currentStep,conclusion:p.stageReports?.at(-1)?.conclusion??p.summary,detail:[...(p.stageReports??[]).map(r=>r.conclusion+(r.detail?'\n'+r.detail:'')),p.outputSnapshot].filter(Boolean).join('\n\n'),notes:p.notes?.map(n=>n.text)}));
+  const state=(globalThis as Record<string,unknown>).__pi_agent_state as {
+    jobs?:Map<string,{ownerSessionId?:string;createdAt?:number}>;
+    taskPanels?:Map<string,{jobId:string;taskId:string;name:string;status:string;progress:number;currentStep?:string;summary?:string;createdAt?:number;updatedAt?:number;ownerSessionId?:string;stageReports?:{conclusion:string;detail?:string}[];notes?:{text:string}[];outputSnapshot?:string}>;
+  }|undefined;
+  const currentSessionId=runtime?.session.sessionId;
+  const out:PluginPanel[]=[];
+  for(const p of state?.taskPanels?.values()??[]){
+    const job=state?.jobs?.get(p.jobId);
+    const ownerSessionId=job?.ownerSessionId??p.ownerSessionId;
+    const createdAt=p.createdAt??job?.createdAt;
+    const sameSession=Boolean(currentSessionId&&ownerSessionId===currentSessionId);
+    const fromCurrentRuntime=Boolean(job&&(!ownerSessionId||!currentSessionId||ownerSessionId===currentSessionId))||(typeof createdAt==='number'&&createdAt>=workerStartedAt&&(!ownerSessionId||!currentSessionId||ownerSessionId===currentSessionId));
+    if(!sameSession&&!fromCurrentRuntime)continue;
+    out.push({
+      id:p.jobId+':'+p.taskId,
+      jobId:p.jobId,
+      ownerSessionId,
+      createdAt,
+      updatedAt:p.updatedAt,
+      belongsToCurrentSession:sameSession||Boolean(job&&(!ownerSessionId||!currentSessionId)),
+      title:p.name,
+      status:p.status,
+      progress:p.progress,
+      currentStep:p.currentStep,
+      conclusion:p.stageReports?.at(-1)?.conclusion??p.summary,
+      detail:[...(p.stageReports??[]).map(r=>r.conclusion+(r.detail?'\n'+r.detail:'')),p.outputSnapshot].filter(Boolean).join('\n\n'),
+      notes:p.notes?.map(n=>n.text),
+    });
+  }
+  return out.sort((a,b)=>(b.updatedAt??b.createdAt??0)-(a.updatedAt??a.createdAt??0));
 }
 function lightState():Partial<RuntimeSnapshot>{
   if(!runtime)return{id:runtimeId,status:error?'error':'starting',error};

@@ -29,7 +29,7 @@ export interface TokenUsage { input: number; output: number; cacheRead: number; 
 export interface ContextUsage { tokens: number | null; contextWindow: number; percent: number | null }
 export interface SessionUsage { userMessages?: number; assistantMessages?: number; toolCalls?: number; toolResults?: number; totalMessages?: number; tokens?: Partial<TokenUsage> & { total?: number }; cost?: number; contextUsage?: ContextUsage }
 export interface ExtensionInfo { path: string; tools: string[]; commands: string[]; toolDetails?: ExtensionFeatureItem[]; commandDetails?: ExtensionFeatureItem[]; shortcuts?: string[]; flags?: string[] }
-export interface PluginPanel { id: string; title: string; status: string; progress?: number; currentStep?: string; conclusion?: string; detail?: string; notes?: string[] }
+export interface PluginPanel { id: string; jobId?: string; ownerSessionId?: string; createdAt?: number; updatedAt?: number; belongsToCurrentSession?: boolean; title: string; status: string; progress?: number; currentStep?: string; conclusion?: string; detail?: string; notes?: string[] }
 export interface Interaction { id: string; runtimeId: string; kind: 'select' | 'confirm' | 'input' | 'editor' | 'oauth' | 'custom'; title: string; message?: string; options?: string[]; prefill?: string; placeholder?: string; expiresAt?: number; createdAt: number; url?: string; blockedKind?: string }
 export interface RuntimeSummary { id: string; sessionId: string; cwd: string; name?: string; streaming: boolean; status: 'starting' | 'idle' | 'running' | 'error'; sessionRef?: string }
 export interface AuthProvider { id: string; name: string; configured: boolean; source?: string; oauth: boolean; apiKey?: boolean }
