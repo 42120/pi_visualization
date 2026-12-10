@@ -13,6 +13,31 @@ interface MediaContextValue {
 }
 const MediaContext = createContext<MediaContextValue>({ resolved: new Map() });
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 const humanSize = (size: number) => (size > 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.ceil(size / 1024))} KB`);
 const EXT_RE = /(?:^|[\s(`"'\[])((?:file:\/\/)?(?:\.{0,2}\/)?(?:[A-Za-z0-9_.\-\u4e00-\u9fff]+[/\\])*[A-Za-z0-9_.\-\u4e00-\u9fff]+\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif|mp3|wav|ogg|oga|m4a|aac|flac|opus|weba|mp4|m4v|webm|mov|ogv|mkv|pdf|md|markdown|mdx|txt|json|csv|tsv|html?|css|scss|ya?ml|toml|xml|sql|sh|py|ts|tsx|js|jsx|zip|tar|gz|tgz|7z|log))(?=$|[\s)`"',;:\]!?。，；：])/gi;
 const MD_LINK_RE = /!?\[[^\]]*\]\(([^)\s]+)\)/g;
@@ -164,7 +189,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
       if (src && /^data:image\//i.test(src)) return <DataImageCard src={src} mimeType={src.slice(5, src.indexOf(';')) || 'image/png'} alt={alt || '图片'} />;
       return <img {...props} src={src} alt={alt} />;
     },
-    pre: ({ children }: React.HTMLAttributes<HTMLPreElement>) => <div className="code-block"><div className="code-bar"><span>代码</span><button title="复制代码" onClick={event => { const text = event.currentTarget.parentElement?.nextElementSibling?.textContent; if (text) void navigator.clipboard.writeText(text); }}><Icon name="copy" size={13} />复制</button></div><pre>{children}</pre></div>,
+    pre: ({ children }: React.HTMLAttributes<HTMLPreElement>) => <div className="code-block"><div className="code-bar"><span>代码</span><button title="复制代码" onClick={event => { const text = event.currentTarget.parentElement?.nextElementSibling?.textContent; if (text) void copyTextToClipboard(text); }}><Icon name="copy" size={13} />复制</button></div><pre>{children}</pre></div>,
   }), [resolved, onOpenFile]);
   return <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{text}</ReactMarkdown>;
 });
@@ -272,9 +297,9 @@ function taskUsage(messages: TranscriptMessage[]): TaskUsage | undefined {
   const wallMs = start !== undefined && end !== undefined && end > start ? end - start : modelMs;
   return { input, output, cacheRead, cacheWrite, total, cost, calls, toolCalls, modelMs, wallMs };
 }
-const TaskUsageFooter = memo(function TaskUsageFooter({ task, canAct, regenerateEntryId, forkEntryId, onRegenerate, onFork }: {
-  task: TaskUsage; canAct?: boolean; regenerateEntryId?: string; forkEntryId?: string;
-  onRegenerate?: (entryId: string) => void; onFork?: (entryId: string) => void;
+const TaskUsageFooter = memo(function TaskUsageFooter({ task, canAct, regenerateEntryId, forkEntryId, copied, onCopy, onRegenerate, onFork }: {
+  task: TaskUsage; canAct?: boolean; regenerateEntryId?: string; forkEntryId?: string; copied?: boolean;
+  onCopy?: () => void; onRegenerate?: (entryId: string) => void; onFork?: (entryId: string) => void;
 }) {
   const [pending, setPending] = useState<'regenerate' | 'fork' | null>(null);
   const rate = task.wallMs > 0 && task.output > 0 ? task.output / (task.wallMs / 1000) : undefined;
@@ -283,7 +308,7 @@ const TaskUsageFooter = memo(function TaskUsageFooter({ task, canAct, regenerate
   const parts: string[] = [];
   if (total) parts.push(formatTokens(total) + ' tokens');
   if (rate !== undefined) parts.push(rate.toFixed(1) + ' tok/s');
-  if (!parts.length) return null;
+  if (!parts.length && !onCopy) return null;
   const title = [
     `本次任务：模型调用 ${task.calls} 次 · 工具调用 ${task.toolCalls} 次`,
     `输入 ${task.input} · 输出 ${task.output} · 缓存读 ${task.cacheRead} · 缓存写 ${task.cacheWrite} · 合计 ${task.total}`,
@@ -294,13 +319,14 @@ const TaskUsageFooter = memo(function TaskUsageFooter({ task, canAct, regenerate
   const canRegenerate = Boolean(canAct && regenerateEntryId && onRegenerate);
   const canFork = Boolean(canAct && forkEntryId && onFork);
   return <div className="message-usage" title={title}>
-    {(canRegenerate || canFork) && <div className="message-usage-actions">
+    {(onCopy || canRegenerate || canFork) && <div className="message-usage-actions">
       {pending === 'regenerate' ? <span className="message-confirm">重新生成会创建新分支，原内容保留。<button type="button" onClick={() => { setPending(null); onRegenerate?.(regenerateEntryId!); }}>确认</button><button type="button" onClick={() => setPending(null)}>取消</button></span> : pending === 'fork' ? <span className="message-confirm">新分支会创建新的会话，当前会话保留。<button type="button" onClick={() => { setPending(null); onFork?.(forkEntryId!); }}>确认</button><button type="button" onClick={() => setPending(null)}>取消</button></span> : <>
+        {onCopy && <button type="button" className={`message-action ${copied ? 'is-copied' : ''}`} title="复制 AI 回复内容" onClick={onCopy}><Icon name={copied ? 'check' : 'copy'} size={12} />{copied ? '已复制' : '复制'}</button>}
         {canRegenerate && <button type="button" className="message-action" title="重新生成本次任务，保留原分支" onClick={() => setPending('regenerate')}>重新生成</button>}
         {canFork && <button type="button" className="message-action" title="从当前输出创建新的会话分支" onClick={() => setPending('fork')}>新分支</button>}
       </>}
     </div>}
-    <div className="message-usage-values"><span className="message-usage-label">本次任务</span>{parts.map((part, i) => <span key={i}>{part}</span>)}</div>
+    {parts.length > 0 && <div className="message-usage-values"><span className="message-usage-label">本次任务</span>{parts.map((part, i) => <span key={i}>{part}</span>)}</div>}
   </div>;
 });
 
@@ -455,7 +481,8 @@ export const Message = memo(function Message({ message, tail, task, turnFiles = 
   if (isTool) return <ToolResultDetails message={message} />;
   if (message.role === 'system') return <details className="system-message"><summary><Icon name="branch" size={14} />{message.customType === 'branch_summary' ? '分支摘要' : '上下文检查点'}</summary><Markdown text={typeof message.content === 'string' ? message.content : JSON.stringify(message.content)} /></details>;
   const editable = Boolean(canAct && isUser && message.entryId && onEdit && !tail);
-  const startEdit = () => { setDraft(messageText(message)); setEditing(true); };
+  const copyableText = messageText(message);
+  const startEdit = () => { setDraft(copyableText); setEditing(true); };
   const cancelEdit = () => { setEditing(false); setDraft(''); };
   const saveEdit = () => {
     if (!message.entryId || !onEdit || !draft.trim()) return;
@@ -463,21 +490,28 @@ export const Message = memo(function Message({ message, tail, task, turnFiles = 
     setEditing(false);
   };
   const copyMessage = () => {
-    const text = messageText(message);
-    if (!text) return;
-    void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); });
+    if (!copyableText) return;
+    void copyTextToClipboard(copyableText).then(ok => {
+      if (!ok) return;
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    });
   };
   const attachments = !isUser && message.role === 'assistant' ? messageAttachmentsOf(message, turnFiles, resolved) : [];
-  return <article className={`message ${isUser ? 'user-message' : 'assistant-message'}`}>
+  return <article className={`message ${isUser ? 'user-message' : 'assistant-message'} ${editing ? 'is-editing' : ''}`}>
     <div className={`avatar ${isUser ? 'user-avatar' : ''}`}>{isUser ? '你' : 'π'}</div>
-    <div className="message-body"><div className="message-label"><strong>{isUser ? '你' : message.customType ?? 'Pi'}</strong>{message.timestamp && <time>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}{editable && !editing && <button type="button" className="message-edit" title="编辑消息并创建新分支" onClick={startEdit}>编辑</button>}{!isUser && !tail && messageText(message) && <button type="button" className="message-edit" title="复制回复内容" onClick={copyMessage}>{copied ? '已复制' : '复制'}</button>}</div>
+    <div className="message-body"><div className="message-label"><strong>{isUser ? '你' : message.customType ?? 'Pi'}</strong>{message.timestamp && <time>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}{!isUser && !tail && copyableText && <button type="button" className={`message-action-btn inline ${copied ? 'is-copied' : ''}`} title="复制 AI 回复内容" onClick={copyMessage}><Icon name={copied ? 'check' : 'copy'} size={12} /><span>{copied ? '已复制' : '复制'}</span></button>}</div>
       {editing ? <div className="message-edit-box">
-        <textarea className="message-edit-area" value={draft} onChange={event => setDraft(event.target.value)} rows={Math.min(12, Math.max(3, draft.split('\n').length))} autoFocus aria-label="编辑消息" />
-        <div className="message-edit-actions"><span>保存后会创建新分支，原消息保留。</span><button type="button" className="secondary small" onClick={cancelEdit}>取消</button><button type="button" className="primary small" disabled={!draft.trim()} onClick={saveEdit}>保存并重发</button></div>
+        <textarea className="message-edit-area" value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); cancelEdit(); } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && draft.trim()) { event.preventDefault(); saveEdit(); } }} rows={Math.min(12, Math.max(3, draft.split('\n').length))} autoFocus aria-label="编辑消息" />
+        <div className="message-edit-actions"><span>保存后会创建新分支并重新发送（⌘/Ctrl+Enter），原消息保留。</span><button type="button" className="secondary small" onClick={cancelEdit}>取消</button><button type="button" className="primary small" disabled={!draft.trim()} onClick={saveEdit}>保存并重发</button></div>
       </div> : <div className="markdown">{typeof message.content === 'string' ? <Markdown text={message.content} /> : message.content.map((block, i) => <Block key={i} block={block} />)}{typeof message.errorMessage === 'string' && <div className="form-error">{message.errorMessage}</div>}{message.stopReason === 'aborted' && <p className="muted">已中止</p>}{tail && <span className="stream-cursor" />}</div>}
       {attachments.length > 0 && <div className="transcript-attachments-strip">{attachments.map(file => <ResolvedMediaCard key={file.path} file={file} compact />)}</div>}
-      {!isUser && message.role === 'assistant' && !tail && task && <TaskUsageFooter task={task} canAct={canAct} regenerateEntryId={regenerateEntryId} forkEntryId={forkEntryId} onRegenerate={onRegenerate} onFork={onFork} />}
+      {!isUser && message.role === 'assistant' && !tail && (task ? <TaskUsageFooter task={task} canAct={canAct} regenerateEntryId={regenerateEntryId} forkEntryId={forkEntryId} copied={copied} onCopy={copyableText ? copyMessage : undefined} onRegenerate={onRegenerate} onFork={onFork} /> : copyableText ? <div className="assistant-message-actions"><button type="button" className={`message-action-btn ${copied ? 'is-copied' : ''}`} title="复制 AI 回复内容" onClick={copyMessage}><Icon name={copied ? 'check' : 'copy'} size={12} /><span>{copied ? '已复制' : '复制'}</span></button></div> : null)}
     </div>
+    {isUser && !editing && (copyableText || editable) && <div className="user-message-actions">
+      {copyableText && <button type="button" className={`message-action-btn ${copied ? 'is-copied' : ''}`} title="复制我的消息" onClick={copyMessage}><Icon name={copied ? 'check' : 'copy'} size={12} /><span>{copied ? '已复制' : '复制'}</span></button>}
+      {editable && <button type="button" className="message-action-btn" title="编辑消息并创建新分支重发" onClick={startEdit}><Icon name="edit" size={12} /><span>编辑重发</span></button>}
+    </div>}
   </article>;
 });
 

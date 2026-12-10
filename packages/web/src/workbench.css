@@ -698,7 +698,17 @@ body{background:var(--wb-bg);color:var(--wb-text)}
 @media(prefers-reduced-motion:reduce){.workbench-sidebar,.workbench-shell button{transition:none}.session-live.running,.activity-symbol.running{animation:none}}
 
 /* Semantic functional color harmonization across transcript, tools, toggles, banners & preview */
+.workbench-shell .user-message{flex-direction:column;align-items:flex-end;gap:6px}
+.workbench-shell .user-message.is-editing{width:min(680px,100%)}
+.workbench-shell .user-message.is-editing .message-body{width:100%}
 .workbench-shell .user-message .message-body{background:var(--wb-blue-soft);border:1px solid var(--wb-blue-border);color:var(--wb-text)}
+.user-message-actions{display:flex;align-items:center;gap:6px;justify-content:flex-end;opacity:.76;transition:opacity .15s}
+.workbench-shell .user-message:hover .user-message-actions,.workbench-shell .user-message:focus-within .user-message-actions{opacity:1}
+.assistant-message-actions{display:flex;align-items:center;gap:6px;margin-top:8px}
+.message-action-btn{display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:1.2;padding:4px 8px;border-radius:6px;border:1px solid var(--wb-border);background:var(--wb-panel);color:var(--wb-secondary)}
+.message-action-btn:hover{background:var(--wb-hover);color:var(--wb-text);border-color:var(--wb-blue-border)}
+.message-action-btn.inline{margin-left:auto;padding:3px 7px;background:transparent}
+.message-action-btn.is-copied,.workbench-shell .message-action.is-copied{color:var(--wb-green);border-color:var(--wb-green-border);background:var(--wb-green-soft)}
 .workbench-shell .agent-loops{border-color:var(--wb-border);background:var(--wb-panel)}
 .workbench-shell .agent-loop{border-left-color:var(--wb-blue-border)}
 .workbench-shell .agent-action.thinking{background:var(--wb-blue-soft);color:var(--wb-blue)}
