@@ -96,3 +96,29 @@ test('sidebar organization and draft persistence isolate conversations without p
   assert.deepEqual(restored['project-a:session-a'].attachments,[]);assert.ok(!serializeDrafts(drafts).includes('private-image-bytes'));
   assert.deepEqual(restoreDrafts('invalid'),{});
 });
+
+test('command matching prioritizes exact and shortest matches across composer suggestions and palette', async()=>{
+  const {matchCommandSuggestions,rankPaletteItems}=await tsImport('../packages/web/src/workbench-state.ts',import.meta.url);
+  const commands=[
+    {id:'command:plan-review',label:'/plan-review',text:'/plan-review ',description:'Review plans',skill:false,sourceLabel:'扩展'},
+    {id:'command:plan',label:'/plan',text:'/plan ',description:'Plan tasks',skill:false,sourceLabel:'扩展'},
+    {id:'command:p',label:'/p',text:'/p ',description:'Quick command',skill:false,sourceLabel:'扩展'},
+    {id:'skill:plan',label:'/skill:plan',text:'/skill:plan ',description:'Plan skill',skill:true,sourceLabel:'Skill'},
+    {id:'command:plans',label:'/plans',text:'/plans ',description:'List plans',skill:false,sourceLabel:'扩展'},
+  ];
+  assert.deepEqual(matchCommandSuggestions(commands,'/p',false).map(c=>c.label),['/p','/plan','/plans','/plan-review']);
+  assert.deepEqual(matchCommandSuggestions(commands,'/plan',false).map(c=>c.label),['/plan','/plans','/plan-review']);
+  assert.deepEqual(matchCommandSuggestions([
+    {id:'skill:planning',label:'/skill:planning',text:'/skill:planning ',skill:true,sourceLabel:'Skill'},
+    {id:'skill:git',label:'/skill:git',text:'/skill:git ',skill:true,sourceLabel:'Skill'},
+  ],'',true).map(c=>c.label),['/skill:git','/skill:planning']);
+
+  const actions=[
+    {id:'s1',label:'Discuss /plan architecture in session',detail:'project',group:'会话'},
+    {id:'c1',label:'/plan-review',detail:'Review plans',group:'命令与模板'},
+    {id:'c2',label:'/plan',detail:'Short plan command',group:'命令与模板'},
+    {id:'c3',label:'/p',detail:'Shortcut command',group:'命令与模板'},
+  ];
+  assert.deepEqual(rankPaletteItems(actions,'/p').map(a=>a.label),['/p','/plan','/plan-review','Discuss /plan architecture in session']);
+  assert.deepEqual(rankPaletteItems(actions,'/plan').map(a=>a.label),['/plan','/plan-review','Discuss /plan architecture in session']);
+});

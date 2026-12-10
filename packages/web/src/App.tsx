@@ -12,7 +12,7 @@ import ModelPicker from './ModelPicker';
 import SettingsPage, {type SettingsTab} from './SettingsPage';
 import {ProjectsPage, ActivityPage} from './WorkspacePages';
 import {usePreferences, useWorkbenchDraft} from './useWorkbenchState';
-import {organizeSession, sessionTitle, type Surface} from './workbench-state';
+import {matchCommandSuggestions, organizeSession, sessionTitle, type Surface} from './workbench-state';
 import type {ConfigurationInfo, ManagedResource, ModelInfo} from '@pi-webui/sdk';
 import { formatTokens } from './format';
 
@@ -86,20 +86,72 @@ export default function App() {
   const [runtimeProviders,setRuntimeProviders] = useState<AuthProvider[]>([]);
   const [renaming,setRenaming] = useState<SessionInfo>(); const [renameText,setRenameText] = useState(''); const [undo,setUndo] = useState<()=>void>(); const [scrolledUp,setScrolledUp] = useState(false); const [dropActive,setDropActive] = useState(false); const [composerMenu,setComposerMenu] = useState(false); const [skillPickerOpen,setSkillPickerOpen] = useState(false); const [suggestionIndex,setSuggestionIndex] = useState(0); const [bashOutput,setBashOutput] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false); const [panel, setPanel] = useState<'files' | 'tasks' | 'tree' | null>(() => {const value = new URLSearchParams(location.search).get('panel'); return ['files','tasks','tree'].includes(value??'') ? value as 'files' | 'tasks' | 'tree' : null;}); const [modal, setModal] = useState<'folder' | 'devices' | 'trust' | null>(null); const [resourceDirty, setResourceDirty] = useState(false); const [directory, setDirectory] = useState<Directory>(); const [directoryInput, setDirectoryInput] = useState(''); const [folderFilter, setFolderFilter] = useState('');
-  const [trustAction, setTrustAction] = useState<{ workspace: Workspace; sessionRef?: string }>(); const [files, setFiles] = useState<FilePage>(); const [filesTab, setFilesTab] = useState<'browse' | 'diff'>('browse'); const [workspaceDiff, setWorkspaceDiff] = useState<WorkspaceDiff>(); const [diffLoading, setDiffLoading] = useState(false); const [file, setFile] = useState<FileContent>(); const [fileDiff, setFileDiff] = useState<DiffEntry>(); const [filePreviewMode, setFilePreviewMode] = useState<PreviewMode>(); const [fileDiffLoading, setFileDiffLoading] = useState(false); const [fileModalOpen, setFileModalOpen] = useState(false);
+  const [trustAction, setTrustAction] = useState<{ workspace: Workspace; sessionRef?: string }>(); const [files, setFiles] = useState<FilePage>(); const [filesLoading, setFilesLoading] = useState(false); const [filesTab, setFilesTab] = useState<'browse' | 'diff'>('browse'); const [workspaceDiff, setWorkspaceDiff] = useState<WorkspaceDiff>(); const [diffLoading, setDiffLoading] = useState(false); const [file, setFile] = useState<FileContent>(); const [fileLoading, setFileLoading] = useState(false); const [fileDiff, setFileDiff] = useState<DiffEntry>(); const [filePreviewMode, setFilePreviewMode] = useState<PreviewMode>(); const [fileDiffLoading, setFileDiffLoading] = useState(false); const [fileModalOpen, setFileModalOpen] = useState(false);
+  const [sessionsLoading, setSessionsLoading] = useState(false); const [configLoading, setConfigLoading] = useState(false); const [resourceRefreshKey, setResourceRefreshKey] = useState(0);
   const [resourceClosePrompt, setResourceClosePrompt] = useState(false);
   const [oauthUrl, setOauthUrl] = useState('');
   const [devices, setDevices] = useState<Device[]>([]); const [pairing, setPairing] = useState<{ code: string; expiresAt: number }>(); const [pairRole, setPairRole] = useState<'viewer' | 'operator'>('operator');
   const scroll = useRef<HTMLDivElement>(null); const bottom = useRef<HTMLDivElement>(null); const stick = useRef(true); const programmaticScroll = useRef(false); const input = useRef<HTMLTextAreaElement>(null); const fileInput = useRef<HTMLInputElement>(null); const runtimeRef = useRef<string>();
   const pendingSend = useRef<{text: string; images: typeof attachments; draftKey: string; workspaceId: string; bash?: { command: string; excludeFromContext: boolean }}>(); const pendingOAuth=useRef<string>();
-  const pendingNavigation=useRef<()=>void>(); const chatEpoch=useRef(0);
+  const pendingNavigation=useRef<()=>void>(); const chatEpoch=useRef(0); const syncTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
   const streamBuffer=useRef<TranscriptMessage | null>(null); const streamRaf=useRef<number>(0);
   const can = (scope: Scope) => Boolean(host?.device.scopes.includes(scope) || host?.device.scopes.includes('admin'));
   const fail = (e: unknown) => { setError(e instanceof Error ? e.message : String(e)); if (e instanceof WorkbenchError && e.code === 'UNAUTHORIZED') setHost(undefined); };
   const [preferences,savePreferences] = usePreferences(client,host?.hostId,fail);
   const draftKey=(workspace?.id??'none')+':'+(snapshot?.sessionId||preview?.session.id||snapshot?.id||'new');
   const [draft,setDraft,attachments,setAttachments,completeDraft] = useWorkbenchDraft(host?.hostId,draftKey);
-  const refreshSessions = async (ws = workspace, all = allHistory) => { try { const list=await client.sessions.list(all ? undefined : ws?.id);setSessions(list);setAllSessions(previous=>all||!ws?list:[...previous.filter(session=>session.cwd!==ws.cwd),...list].sort((a,b)=>b.modified.localeCompare(a.modified))); } catch (e) { fail(e); } };
+  const liveRef = useRef({ workspace, workspaceDiff, panel, files, file, surface, settingsTab, allHistory, snapshot, host });
+  liveRef.current = { workspace, workspaceDiff, panel, files, file, surface, settingsTab, allHistory, snapshot, host };
+  const patchHostRuntime = (runtimeId: string | undefined, patch: Partial<HostInfo['runtimes'][number]>) => {
+    if (!runtimeId) return;
+    setHost(prev => prev ? { ...prev, runtimes: prev.runtimes.map(r => r.id === runtimeId ? { ...r, ...patch } : r) } : prev);
+  };
+  const refreshSessions = async (ws = liveRef.current.workspace, all = liveRef.current.allHistory) => {
+    setSessionsLoading(true);
+    try {
+      const list = await client.sessions.list(all ? undefined : ws?.id);
+      setSessions(list);
+      setAllSessions(previous => all || !ws ? list : [...previous.filter(session => session.cwd !== ws.cwd), ...list].sort((a, b) => b.modified.localeCompare(a.modified)));
+    } catch (e) { fail(e); } finally { setSessionsLoading(false); }
+  };
+  const refreshComposerSkills = async (ws = liveRef.current.workspace) => {
+    if (!ws || !can('admin')) return;
+    try {
+      const value = await client.resources.list(ws.id);
+      setComposerSkills(value.skills.filter(skill => skill.enabled));
+    } catch {}
+  };
+  const syncWorkspaceArtifacts = async (options: { files?: boolean; diff?: boolean; openFile?: boolean } = {}) => {
+    const cur = liveRef.current;
+    const ws = cur.workspace;
+    if (!ws) return;
+    if (options.diff !== false) {
+      void client.files.diff(ws.id).then(next => {
+        if (liveRef.current.workspace?.id === ws.id) setWorkspaceDiff(next);
+      }).catch(() => {});
+    }
+    if (options.files && cur.panel === 'files') {
+      void client.files.list(ws.id, cur.files?.path ?? '').then(next => {
+        if (liveRef.current.workspace?.id === ws.id) setFiles(next);
+      }).catch(() => {});
+    }
+    if (options.openFile && cur.panel === 'files' && cur.file && !cur.file.downloadUrl.startsWith('data:')) {
+      const openPath = cur.file.path;
+      void client.files.read(ws.id, openPath).then(next => {
+        if (liveRef.current.workspace?.id === ws.id && liveRef.current.file?.path === openPath) setFile(next);
+      }).catch(() => {});
+      void client.files.diff(ws.id, openPath).then(next => {
+        if (liveRef.current.workspace?.id === ws.id && liveRef.current.file?.path === openPath) setFileDiff(next.files[0]);
+      }).catch(() => {});
+    }
+  };
+  const scheduleWorkspaceSync = (options: { files?: boolean; diff?: boolean; openFile?: boolean } = { diff: true, files: true, openFile: true }) => {
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(() => {
+      syncTimer.current = null;
+      void syncWorkspaceArtifacts(options);
+    }, 260);
+  };
   const loadHost = async () => {
     const info = await client.host.describe(); setHost(info); setPreview(undefined); setSnapshot(undefined);
     const desired = urlState();
@@ -200,11 +252,35 @@ export default function App() {
         if (!next.bashRunning) setBashOutput('');
         setSnapshot(next);
         if (next.error) setError(next.error);
+        patchHostRuntime(next.id, { status: next.status, streaming: next.streaming, name: next.name, sessionId: next.sessionId });
+        void refreshSessions();
+        void client.host.describe().then(setHost).catch(() => {});
+        void refreshComposerSkills();
+        scheduleWorkspaceSync({ diff: true, files: true, openFile: true });
+        if (liveRef.current.surface === 'settings') void refreshConfiguration();
+        if (liveRef.current.surface === 'customize') setResourceRefreshKey(k => k + 1);
       } else if (event.type === 'state') {
         const patch = event.data as Partial<RuntimeSnapshot>;
         if (patch.bashRunning === false) setBashOutput('');
         setSnapshot(prev => prev ? { ...prev, ...patch } : prev);
         if (patch.error) setError(patch.error);
+        patchHostRuntime(event.runtimeId, {
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.streaming !== undefined ? { streaming: patch.streaming } : {}),
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.sessionId !== undefined ? { sessionId: patch.sessionId } : {}),
+        });
+        if (patch.name !== undefined || patch.sessionId !== undefined) void refreshSessions();
+        if (patch.bashRunning === false) {
+          scheduleWorkspaceSync({ diff: true, files: true, openFile: true });
+          void client.host.describe().then(setHost).catch(() => {});
+        }
+        if (patch.status === 'idle' || patch.extensions !== undefined || patch.commands !== undefined || patch.model !== undefined) {
+          void refreshComposerSkills();
+          void client.host.describe().then(setHost).catch(() => {});
+          if (liveRef.current.surface === 'settings') void refreshConfiguration();
+          if (liveRef.current.surface === 'customize') setResourceRefreshKey(k => k + 1);
+        }
       } else if (event.type === 'pi') {
         const data = event.data as Record<string, unknown>;
         const message = data.message as TranscriptMessage | undefined;
@@ -222,13 +298,29 @@ export default function App() {
           streamBuffer.current = null;
           setSnapshot(prev => { if (!prev) return prev; const messages = [...prev.messages]; const last = messages.at(-1); if (last && last.role === message.role && last.timestamp === message.timestamp) messages[messages.length - 1] = message; else messages.push(message); return { ...prev, messages }; });
         }
-        if (data.type === 'agent_start') setSnapshot(prev => prev ? { ...prev, streaming: true, status: 'running' } : prev);
+        if (data.type === 'tool_execution_end') {
+          scheduleWorkspaceSync({ diff: true, files: true, openFile: true });
+          if (liveRef.current.surface === 'customize') setResourceRefreshKey(k => k + 1);
+        }
+        if (data.type === 'session_info_changed' || data.type === 'compaction_end' || data.type === 'branch_summarized') {
+          void refreshSessions();
+        }
+        if (data.type === 'agent_start') {
+          setSnapshot(prev => prev ? { ...prev, streaming: true, status: 'running' } : prev);
+          patchHostRuntime(event.runtimeId, { streaming: true, status: 'running' });
+          void client.host.describe().then(setHost).catch(() => {});
+        }
         if (data.type === 'agent_settled') {
           if (streamRaf.current) { cancelAnimationFrame(streamRaf.current); streamRaf.current = 0; }
           streamBuffer.current = null;
           setSnapshot(prev => prev ? { ...prev, streaming: false, status: 'idle' } : prev);
+          patchHostRuntime(event.runtimeId, { streaming: false, status: 'idle' });
           void refreshSessions();
           void client.host.describe().then(setHost).catch(() => {});
+          void refreshComposerSkills();
+          scheduleWorkspaceSync({ diff: true, files: true, openFile: true });
+          if (liveRef.current.surface === 'settings') void refreshConfiguration();
+          if (liveRef.current.surface === 'customize') setResourceRefreshKey(k => k + 1);
         }
       } else if (event.type === 'interaction') {
         const item = event.data as Interaction;
@@ -287,24 +379,44 @@ export default function App() {
     if (surface === 'chat' && stick.current) scrollToBottom();
   }, [snapshot?.messages, preview?.messages, snapshot?.interactions.length, bashOutput]);
   useEffect(() => { if (input.current) { input.current.style.height = 'auto'; input.current.style.height = Math.min(input.current.scrollHeight, 180) + 'px'; } }, [draft]);
-  useEffect(() => { if (panel === 'files' && workspace) { void loadFiles(''); void loadWorkspaceDiff(); } }, [panel, workspace?.id]);
-  useEffect(() => { if (panel === 'files' && workspace && !snapshot?.streaming) void loadWorkspaceDiff(); }, [snapshot?.streaming]);
+  useEffect(() => { if (!workspace) return; setWorkspaceDiff(undefined); void loadWorkspaceDiff(true); }, [workspace?.id]);
+  useEffect(() => { if (panel === 'files' && workspace) { void loadFiles(files?.path ?? ''); void loadWorkspaceDiff(); if (file && !file.downloadUrl.startsWith('data:')) void syncWorkspaceArtifacts({ diff: false, files: false, openFile: true }); } }, [panel, workspace?.id]);
+  useEffect(() => { if (panel === 'files' && workspace && !snapshot?.streaming) void loadWorkspaceDiff(true); }, [snapshot?.streaming]);
   useEffect(() => { if (snapshot?.cwd && workspace?.cwd !== snapshot.cwd) void client.workspaces.open(snapshot.cwd).then(setWorkspace).catch(fail); }, [snapshot?.cwd]);
   useEffect(() => {if(modal==='devices'&&can('admin'))void client.devices.list().then(setDevices).catch(fail);},[modal]);
   useEffect(() => {if(snapshot?.status==='idle'&&pendingOAuth.current){const provider=pendingOAuth.current;pendingOAuth.current=undefined;void client.auth.login(snapshot.id,provider).catch(fail);}},[snapshot?.id,snapshot?.status]);
   useEffect(() => { if (snapshot?.interactions.length) setModal(null); }, [snapshot?.interactions.length]);
   useEffect(() => {if (!resourceDirty) setResourceClosePrompt(false);}, [resourceDirty]);
   useEffect(()=>{let active=true;setRuntimeProviders([]);if(snapshot&&snapshot.status!=='starting'&&can('admin'))void client.auth.list(snapshot.id).then(value=>{if(active)setRuntimeProviders(value);}).catch(fail);return()=>{active=false;};},[snapshot?.id,snapshot?.status==='starting',surface==='settings']);
-  useEffect(() => {if(!host||!workspace)return;let active=true;void client.configuration.describe(workspace.id).then(value=>{if(active)setConfiguration(value);}).catch(e=>{if(active)fail(e);});if(can('admin'))void client.resources.list(workspace.id).then(value=>{if(active)setComposerSkills(value.skills.filter(skill=>skill.enabled));}).catch(()=>{});return()=>{active=false;};},[host?.hostId,workspace?.id,surface==='chat']);
+  useEffect(() => {
+    if (!host || !workspace) return;
+    let active = true;
+    void client.configuration.describe(workspace.id).then(value => { if (active) setConfiguration(value); }).catch(e => { if (active) fail(e); });
+    if (can('admin')) void client.resources.list(workspace.id).then(value => { if (active) setComposerSkills(value.skills.filter(skill => skill.enabled)); }).catch(() => {});
+    if (surface === 'settings') { void refreshSessions(); loadAllSessions(); void client.host.describe().then(h => { if (active) setHost(h); }).catch(() => {}); }
+    else if (surface === 'activity') { void client.host.describe().then(h => { if (active) setHost(h); }).catch(() => {}); loadAllSessions(); }
+    else if (surface === 'projects') { void client.workspaces.recent().then(r => { if (active) setRecent(r); }).catch(() => {}); loadAllSessions(); }
+    else if (surface === 'customize') { setResourceRefreshKey(k => k + 1); }
+    return () => { active = false; };
+  }, [host?.hostId, workspace?.id, surface]);
   useEffect(() => {
     if (!host) return;
-    const onFocus = () => { void client.host.describe().then(setHost).catch(() => {}); };
-    window.addEventListener('focus', onFocus);
+    const syncOnFocus = () => {
+      void client.host.describe().then(setHost).catch(() => {});
+      void refreshSessions();
+      scheduleWorkspaceSync({ diff: true, files: true, openFile: true });
+      if (liveRef.current.surface === 'settings') void refreshConfiguration();
+      if (['projects', 'activity', 'settings'].includes(liveRef.current.surface)) loadAllSessions();
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') syncOnFocus(); };
+    window.addEventListener('focus', syncOnFocus);
+    document.addEventListener('visibilitychange', onVisible);
     const active = surface === 'activity' || snapshot?.status === 'starting' || snapshot?.streaming || snapshot?.bashRunning;
-    if (!active) return () => window.removeEventListener('focus', onFocus);
-    const timer = setInterval(() => { void client.host.describe().then(setHost).catch(() => {}); }, 10000);
-    return () => { clearInterval(timer); window.removeEventListener('focus', onFocus); };
+    if (!active) return () => { window.removeEventListener('focus', syncOnFocus); document.removeEventListener('visibilitychange', onVisible); };
+    const timer = setInterval(() => { void client.host.describe().then(setHost).catch(() => {}); }, 8000);
+    return () => { clearInterval(timer); window.removeEventListener('focus', syncOnFocus); document.removeEventListener('visibilitychange', onVisible); };
   }, [host?.hostId, surface, snapshot?.status, snapshot?.streaming, snapshot?.bashRunning]);
+  useEffect(() => () => { if (syncTimer.current) clearTimeout(syncTimer.current); }, []);
   useEffect(() => {
     if (!host || !can('admin')) return;
     if (surface === 'settings' && settingsTab === 'connections') {
@@ -319,7 +431,7 @@ export default function App() {
   function newChat(){navigate('chat',()=>{chatEpoch.current++;setSnapshot(undefined);setPreview(undefined);setStartupModel('');setStartupThinking('');setPanel(null);setFile(undefined);setFileModalOpen(false);setWorkspaceNotices([]);setError('');pendingSend.current=undefined;pendingOAuth.current=undefined;setUrlState(workspace?.cwd);stick.current=true;setScrolledUp(false);setTimeout(()=>input.current?.focus(),0);});}
   function openPalette(){setPaletteOpen(true);void client.sessions.list().then(setAllSessions).catch(fail);}
   function loadAllSessions(){void client.sessions.list().then(setAllSessions).catch(fail);}
-  async function refreshConfiguration(){if(workspace)setConfiguration(await client.configuration.describe(workspace.id));if(snapshot&&snapshot.status!=='starting'&&can('admin'))setRuntimeProviders(await client.auth.list(snapshot.id));}
+  async function refreshConfiguration(){setConfigLoading(true);try{const ws=liveRef.current.workspace;const snap=liveRef.current.snapshot;if(ws)setConfiguration(await client.configuration.describe(ws.id));if(snap&&snap.status!=='starting'&&can('admin'))setRuntimeProviders(await client.auth.list(snap.id));}finally{setConfigLoading(false);}}
   function selectModel(model:string){if(snapshot){void command('model',{model});}else setStartupModel(model);}
   async function startingPrompt(initial:RuntimeSnapshot,pending:NonNullable<typeof pendingSend.current>){try{let active=initial;const deadline=Date.now()+120000;while(active.status==='starting'&&Date.now()<deadline){await new Promise(resolve=>setTimeout(resolve,200));active=await client.sessions.snapshot(initial.id);}if(active.status==='error')throw new Error(active.error||'会话启动失败');if(active.status==='starting')throw new Error('会话仍在准备，可在“正在运行”中查看。');if(pending.bash){await client.execution.bash(active.id,pending.bash.command,pending.bash.excludeFromContext);completeDraft(pending.draftKey,pending.text,pending.images);}else{await submit(active,pending.text,pending.images,pending.draftKey);}}catch(e){fail(e);}}
   async function showRuntime(id:string){navigate('chat',()=>{const epoch=++chatEpoch.current;void client.sessions.snapshot(id).then(async next=>{const ws=await client.workspaces.open(next.cwd);if(epoch!==chatEpoch.current)return;setWorkspace(ws);setSnapshot(next);setPreview(undefined);setStartupModel('');setStartupThinking('');setRecent(await client.workspaces.recent());setUrlState(ws.cwd,next.sessionId);void refreshSessions(ws);}).catch(fail);});}
@@ -390,13 +502,13 @@ export default function App() {
     if (active.has(name)) active.delete(name); else active.add(name);
     void command('setTools', { tools: [...active] });
   }
-  async function command(action: string, args: Record<string, unknown> = {}) { if (!snapshot) return; setBusy(true); setError(''); try { const receipt = await client.sessions.command(snapshot.id, action, args); const data = receipt.data as { editorText?: string } | undefined; if (action === 'tree' && data?.editorText) { setDraft(data.editorText); input.current?.focus(); } if (['name', 'clone', 'fork'].includes(action)) void refreshSessions(); } catch (e) { fail(e); } finally { setBusy(false); } }
+  async function command(action: string, args: Record<string, unknown> = {}) { if (!snapshot) return; setBusy(true); setError(''); try { const receipt = await client.sessions.command(snapshot.id, action, args); const data = receipt.data as { editorText?: string } | undefined; if (action === 'tree' && data?.editorText) { setDraft(data.editorText); input.current?.focus(); } if (['name', 'clone', 'fork', 'newSession', 'tree', 'compact'].includes(action)) { void refreshSessions(); void client.host.describe().then(setHost).catch(() => {}); } if (action === 'reload') { void refreshConfiguration().catch(() => {}); void refreshComposerSkills(); scheduleWorkspaceSync({ diff: true, files: true, openFile: true }); setResourceRefreshKey(k => k + 1); } } catch (e) { fail(e); } finally { setBusy(false); } }
   async function settings() {navigate('settings');loadAllSessions();}
-  async function loadFiles(path: string) { if (!workspace) return; try { setFiles(await client.files.list(workspace.id, path)); } catch (e) { fail(e); } }
-  async function loadWorkspaceDiff() { if (!workspace) return; setDiffLoading(true); try { setWorkspaceDiff(await client.files.diff(workspace.id)); } catch (e) { fail(e); } finally { setDiffLoading(false); } }
+  async function loadFiles(path: string) { if (!workspace) return; setFilesLoading(true); try { setFiles(await client.files.list(workspace.id, path)); } catch (e) { fail(e); } finally { setFilesLoading(false); } }
+  async function loadWorkspaceDiff(silent = false) { if (!workspace) return; if (!silent) setDiffLoading(true); try { setWorkspaceDiff(await client.files.diff(workspace.id)); } catch (e) { if (!silent) fail(e); } finally { if (!silent) setDiffLoading(false); } }
   async function refreshFileDiff(path: string) { if (!workspace) return; setFileDiffLoading(true); try { const next = await client.files.diff(workspace.id, path); setFileDiff(next.files[0]); if (!workspaceDiff || workspaceDiff.gitAvailable !== next.gitAvailable) setWorkspaceDiff(prev => prev ?? next); } catch { setFileDiff(undefined); } finally { setFileDiffLoading(false); } }
-  async function openDiffEntry(entry: DiffEntry) { if (!workspace) return; setFileModalOpen(false); setPanel('files'); setFilePreviewMode('diff'); setFileDiff(entry); if (entry.status === 'deleted') { setFile({ path: entry.path, mimeType: 'text/plain', size: 0, downloadUrl: '' }); return; } try { setFile(await client.files.read(workspace.id, entry.path)); } catch { setFile({ path: entry.path, mimeType: 'text/plain', size: 0, downloadUrl: '' }); } }
-  async function readFile(path: string, initialMode?: PreviewMode) { if (!workspace) return; try { setFileModalOpen(false); setPanel('files'); setFilePreviewMode(initialMode); setFileDiff(workspaceDiff?.files.find(f => f.path === path)); const loaded = await client.files.read(workspace.id, path); setFile(loaded); void refreshFileDiff(path); } catch (e) { fail(e); } }
+  async function openDiffEntry(entry: DiffEntry) { if (!workspace) return; setFileModalOpen(false); setPanel('files'); setFilePreviewMode('diff'); setFileDiff(entry); if (entry.status === 'deleted') { setFile({ path: entry.path, mimeType: 'text/plain', size: 0, downloadUrl: '' }); return; } setFileLoading(true); try { setFile(await client.files.read(workspace.id, entry.path)); } catch { setFile({ path: entry.path, mimeType: 'text/plain', size: 0, downloadUrl: '' }); } finally { setFileLoading(false); } }
+  async function readFile(path: string, initialMode?: PreviewMode) { if (!workspace) return; setFileLoading(true); try { setFileModalOpen(false); setPanel('files'); setFilePreviewMode(initialMode); setFileDiff(workspaceDiff?.files.find(f => f.path === path)); const loaded = await client.files.read(workspace.id, path); setFile(loaded); void refreshFileDiff(path); } catch (e) { fail(e); } finally { setFileLoading(false); } }
   const resolveTranscriptFiles = useCallback(async (paths: string[]): Promise<ResolvedFileInfo[]> => workspace ? client.files.resolve(workspace.id, paths) : [], [client, workspace?.id]);
   const openResolvedFile = useCallback((resolved: ResolvedFileInfo) => { void readFile(resolved.path); }, [workspace?.id, workspaceDiff]);
   const previewDataImage = useCallback((src: string, mimeType: string) => { const ext = mimeType.split('/')[1]?.replace('jpeg', 'jpg') || 'png'; setFileModalOpen(false); setPanel('files'); setFileDiff(undefined); setFilePreviewMode('image'); setFile({ path: `会话图片.${ext}`, mimeType, size: 0, downloadUrl: src }); }, []);
@@ -447,10 +559,11 @@ export default function App() {
   const settingsConfiguration=configuration?{...configuration,providers:[...new Map([...configuration.providers,...runtimeProviders].map(provider=>[provider.id,provider])).values()]}:undefined;
   const modelCatalog = useMemo(()=>{const models=new Map<string,ModelInfo>();for(const model of [...(configuration?.models??[]),...(snapshot?.models??[])])models.set(model.qualifiedId,model);if(selectedModel&&!models.has(selectedModel))models.set(selectedModel,{id:selectedModel.split('/').slice(1).join('/'),provider:selectedModel.split('/')[0],name:selectedModel.split('/').slice(1).join('/'),qualifiedId:selectedModel,contextWindow:0,reasoning:false,available:false});return [...models.values()];},[configuration?.models,snapshot?.models,selectedModel]);
   const composerThinkingLevels = snapshot ? thinkingLevels : [...new Set([...(modelCatalog.find(model=>model.qualifiedId===selectedModel)?.thinkingLevels??['off','minimal','low','medium','high']),selectedThinking])];
-  const suggestions = [
+  const rawSuggestions = [
     ...(!skillPickerOpen?(snapshot?.commands??[]).map(cmd=>({id:'command:'+cmd.name,label:'/'+cmd.name,text:'/'+cmd.name+' ',description:cmd.description,skill:false,sourceLabel:cmd.source==='prompt'?'模板':'扩展'})):[]),
     ...[...new Map([...composerSkills.map(skill=>[skill.name,{name:skill.name,description:skill.description}] as const),...(snapshot?.resources?.skills??[]).map(skill=>[skill.name,{name:skill.name,description:composerSkills.find(item=>item.name===skill.name)?.description||'当前会话提供的 Skill'}] as const)]).values()].map(skill=>({id:'skill:'+skill.name,label:'/skill:'+skill.name,text:'/skill:'+skill.name+' ',description:skill.description,skill:true,sourceLabel:'Skill'})),
-  ].filter(item=>skillPickerOpen||item.label.toLowerCase().startsWith(draft.toLowerCase()));
+  ];
+  const suggestions = matchCommandSuggestions(rawSuggestions, draft, skillPickerOpen);
   const bashMode = draft.trimStart().startsWith('!!') ? 'excluded' : draft.trimStart().startsWith('!') ? 'included' : undefined;
   const activeWidgets = Object.entries(snapshot?.widgets ?? {}).filter(([, lines]) => lines.some(line => line.trim()));
   const activeStatuses = Object.entries(snapshot?.statuses ?? {}).filter(([key, value]) => key !== 'working' && Boolean(value?.trim())).map(([key, value]) => ({ key, text: strip(value) }));
@@ -472,21 +585,23 @@ export default function App() {
     ...allSessions.filter(session=>preferences.archivedSessions.includes(session.ref)).map(session=>({id:'archived-'+session.ref,label:sessionTitle(session),detail:folderName(session.cwd),group:'归档会话',icon:'archive',run:()=>void inspectSession(session)})),
   ];
 
-  if (!authChecked) return <div className="loading-screen"><div className="brand-mark">π</div><p>连接你的工作台…</p></div>;
+  const runningGlobal = Boolean(busy || filesLoading || fileLoading || diffLoading || sessionsLoading || configLoading || snapshot?.status === 'starting' || snapshot?.streaming || snapshot?.bashRunning);
+  if (!authChecked) return <div className="loading-screen"><div className="brand-mark">π</div><div className="spinner" /><p>连接你的工作台…</p></div>;
   if (!host) return <main className="login-screen"><div className="login-art"><div className="brand-word">π <span>WORKBENCH</span></div><div className="login-copy"><span className="eyebrow">YOUR MACHINE. YOUR CONTEXT.</span><h1>项目、会话与工具，<br />都在熟悉的地方。</h1><p>独立的 Pi 图形工作台。沿用你的配置、历史与扩展，<br />从浏览器接着工作。</p></div><div className="login-footer">POWERED BY PI SDK <span>LOCAL FIRST</span></div></div><section className="login-panel"><div className="login-form"><span className="eyebrow">连接工作台</span><h2>连接 Pi</h2><p>{authMethods.passwordEnabled ? '使用连接密钥、API Key，或主机密码登录。' : '使用主机的连接密钥、API Key，或已授权设备生成的配对码。'}</p>{authMethods.passwordEnabled && <div className="projects-segmented login-mode-tabs"><button type="button" className={loginMode === 'key' ? 'active' : ''} onClick={() => { setLoginMode('key'); setError(''); }}>密钥 / 配对码</button><button type="button" className={loginMode === 'password' ? 'active' : ''} onClick={() => { setLoginMode('password'); setError(''); }}>密码登录</button></div>}<form onSubmit={e => { e.preventDefault(); setBusy(true); setError(''); const authPromise = loginMode === 'password' ? client.connectWithPassword(passwordInput, totpInput.trim() || undefined, deviceName) : client.connect(credential.trim(), deviceName); void authPromise.then(() => { setCredential(''); setPasswordInput(''); setTotpInput(''); return loadHost(); }).catch(fail).finally(() => setBusy(false)); }}><label>设备名称<input value={deviceName} onChange={e => setDeviceName(e.target.value)} autoComplete="nickname" /></label>{loginMode === 'password' ? <><label>登录密码<input type="password" value={passwordInput} onChange={e => setPasswordInput(e.target.value)} autoComplete="current-password" placeholder="输入设置好的登录密码" required autoFocus /></label>{(authMethods.totpRequiredForPassword || totpInput.length > 0) && <label>TOTP 动态验证码<input value={totpInput} onChange={e => setTotpInput(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={8} placeholder="输入 6 位验证器动态码" required={authMethods.totpRequiredForPassword} /></label>}</> : <label>连接密钥 / API Key / 配对码<input type="password" value={credential} onChange={e => setCredential(e.target.value)} autoComplete="one-time-code" placeholder="输入连接密钥、piw_ Key 或配对码" required autoFocus /></label>}{error && <div className="form-error">{error}</div>}<button className="primary" disabled={busy}>{busy ? '正在连接…' : '连接到主机'}<Icon name="arrowRight" /></button></form><p className="login-hint">主机运行 <code>pi-webui</code> 后，可在私有连接文件中找到密钥；也可在设置中配置密码、TOTP 与 API Key。</p></div></section></main>;
 
   return <div className={"app-shell workbench-shell surface-"+surface+(preferences.sidebarCollapsed?" sidebar-collapsed":"")}>
     {sidebarOpen && <button className="sidebar-scrim" aria-label="关闭导航" onClick={() => setSidebarOpen(false)} />}
-    <WorkbenchSidebar host={host} workspace={workspace} recent={recent} sessions={visible} activeRef={snapshot?.sessionRef||preview?.session.ref} snapshot={snapshot} preferences={preferences} surface={surface} open={sidebarOpen} search={search} allHistory={allHistory} canOperate={can('operate')} onSearch={setSearch} onAllHistory={()=>setAllHistory(!allHistory)} onNew={newChat} onWorkspace={path=>void chooseWorkspace(path)} onBrowse={()=>void browse(workspace?.cwd)} onSelect={session=>void inspectSession(session)} onRename={session=>{setRenaming(session);setRenameText(sessionTitle(session));}} onOrganize={(ref,action)=>void organize(ref,action)} onNavigate={view=>{navigate(view);if(view==='projects'||view==='settings'||view==='activity')loadAllSessions();}} onPalette={openPalette} onCollapse={()=>void savePreferences({sidebarCollapsed:!preferences.sidebarCollapsed})} onClose={()=>setSidebarOpen(false)} onRefresh={()=>void refreshSessions()} onLogout={()=>{void client.logout().then(()=>{setHost(undefined);setSnapshot(undefined);setCredential('');}).catch(fail);}} />
+    <WorkbenchSidebar host={host} workspace={workspace} recent={recent} sessions={visible} activeRef={snapshot?.sessionRef||preview?.session.ref} snapshot={snapshot} preferences={preferences} surface={surface} open={sidebarOpen} search={search} allHistory={allHistory} canOperate={can('operate')} refreshing={sessionsLoading} onSearch={setSearch} onAllHistory={()=>setAllHistory(!allHistory)} onNew={newChat} onWorkspace={path=>void chooseWorkspace(path)} onBrowse={()=>void browse(workspace?.cwd)} onSelect={session=>void inspectSession(session)} onRename={session=>{setRenaming(session);setRenameText(sessionTitle(session));}} onOrganize={(ref,action)=>void organize(ref,action)} onNavigate={view=>{navigate(view);if(view==='projects'||view==='settings'||view==='activity')loadAllSessions();}} onPalette={openPalette} onCollapse={()=>void savePreferences({sidebarCollapsed:!preferences.sidebarCollapsed})} onClose={()=>setSidebarOpen(false)} onRefresh={()=>void refreshSessions()} onLogout={()=>{void client.logout().then(()=>{setHost(undefined);setSnapshot(undefined);setCredential('');}).catch(fail);}} />
 
-    <main className="workspace-main"><header className="topbar shell-topbar"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={()=>setSidebarOpen(true)}><Icon name="menu"/></button><div className="shell-breadcrumb">{surface==='chat'?<button className="shell-chat-title" disabled={!currentSession||!can('operate')} title={workspace?.cwd} onClick={()=>{if(currentSession){setRenaming(currentSession);setRenameText(sessionTitle(currentSession));}}}><span>{title}</span></button>:<strong>{surfaceLabels[surface]}</strong>}<button className="topbar-project-chip" onClick={()=>void browse(workspace?.cwd)} title={workspace?.cwd}><Icon name="folder" size={13}/><span>{workspace?.name}</span></button></div><div className="top-actions">{surface==='chat'&&<>{snapshot&&(snapshot.streaming||snapshot.status==='error')&&<span className={'runtime-badge '+(snapshot.streaming?'working':'')}><i/>{statusLabel[snapshot.status]}</span>}<div className="inspector-switch"><button className={'icon-button '+(panel==='tree'?'active':'')} title="会话分支" aria-label="会话分支" onClick={()=>setPanel(panel==='tree'?null:'tree')}><Icon name="branch" size={16}/></button><button className={'icon-button inspector-badge-btn '+(panel==='files'?'active':'')} title="项目文件与预览" aria-label="项目文件与预览" onClick={()=>setPanel(panel==='files'?null:'files')}><Icon name="sidebar" size={16}/>{workspaceDiff?.files.length?<em className="inspector-dot is-amber">{workspaceDiff.files.length>99?'99+':workspaceDiff.files.length}</em>:null}</button><button className={'icon-button inspector-badge-btn '+(panel==='tasks'?'active':'')} title="右侧工作区（计划、扩展与控制）" aria-label="右侧工作区" onClick={()=>setPanel(panel==='tasks'?null:'tasks')}><Icon name="activity" size={16}/>{workspaceAttentionCount>0&&<em className="inspector-dot is-blue">{workspaceAttentionCount}</em>}</button></div></>}<button className="icon-button topbar-search" aria-label="搜索与快速跳转" title="快速跳转 (⌘K)" onClick={openPalette}><Icon name="search" size={16}/></button></div></header>
+    <main className="workspace-main"><header className="topbar shell-topbar"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={()=>setSidebarOpen(true)}><Icon name="menu"/></button><div className="shell-breadcrumb">{surface==='chat'?<button className="shell-chat-title" disabled={!currentSession||!can('operate')} title={workspace?.cwd} onClick={()=>{if(currentSession){setRenaming(currentSession);setRenameText(sessionTitle(currentSession));}}}><span>{title}</span></button>:<strong>{surfaceLabels[surface]}</strong>}<button className="topbar-project-chip" onClick={()=>void browse(workspace?.cwd)} title={workspace?.cwd}><Icon name="folder" size={13}/><span>{workspace?.name}</span></button></div><div className="top-actions">{surface==='chat'&&<>{snapshot&&(snapshot.status==='starting'||snapshot.streaming||snapshot.bashRunning||snapshot.status==='error')&&<span className={'runtime-badge '+(snapshot.status==='starting'?'starting':(snapshot.streaming||snapshot.bashRunning)?'working':'')}><i/>{snapshot.bashRunning?'Bash 执行中':statusLabel[snapshot.status]}</span>}<div className="inspector-switch"><button className={'icon-button '+(panel==='tree'?'active':'')} title="会话分支" aria-label="会话分支" onClick={()=>setPanel(panel==='tree'?null:'tree')}><Icon name="branch" size={16}/></button><button className={'icon-button inspector-badge-btn '+(panel==='files'?'active':'')} title="项目文件与预览" aria-label="项目文件与预览" onClick={()=>setPanel(panel==='files'?null:'files')}><Icon name="sidebar" size={16}/>{workspaceDiff?.files.length?<em className="inspector-dot is-amber">{workspaceDiff.files.length>99?'99+':workspaceDiff.files.length}</em>:null}</button><button className={'icon-button inspector-badge-btn '+(panel==='tasks'?'active':'')} title="右侧工作区（计划、扩展与控制）" aria-label="右侧工作区" onClick={()=>setPanel(panel==='tasks'?null:'tasks')}><Icon name="activity" size={16}/>{workspaceAttentionCount>0&&<em className="inspector-dot is-blue">{workspaceAttentionCount}</em>}</button></div></>}<button className="icon-button topbar-search" aria-label="搜索与快速跳转" title="快速跳转 (⌘K)" onClick={openPalette}><Icon name="search" size={16}/></button></div>{runningGlobal&&<div className={`topbar-progress ${snapshot?.bashRunning?'is-bash':snapshot?.status==='starting'?'is-starting':''}`} role="progressbar" aria-label="加载或运行中"><i className="topbar-progress-bar"/></div>}</header>
       {(error || !connected) && <div className="error-banner" role="alert"><Icon name="warning" size={16} /><span>{error || '连接已断开，正在重新同步。主机上的任务会继续执行。'}</span><button aria-label="关闭错误提示" onClick={() => setError('')}><Icon name="close" size={14} /></button></div>}{notice && <div className="toast" role="status"><Icon name="check" size={16} />{notice}{undo&&<button className="toast-undo" onClick={undo}>撤销</button>}<button onClick={() => setNotice('')} aria-label="关闭通知"><Icon name="close" size={14} /></button></div>}
       {oauthUrl && <div className="toast" role="status"><Icon name="globe" size={16} /><a href={oauthUrl} target="_blank" rel="noreferrer noopener">打开模型供应商授权页面</a><button onClick={() => setOauthUrl('')} aria-label="关闭登录链接"><Icon name="close" size={14} /></button></div>}
       {surface==='projects'&&<ProjectsPage recent={recent} sessions={allSessions} current={workspace} preferences={preferences} onPreferences={patch=>void savePreferences(patch)} onOpen={path=>void chooseWorkspace(path)} onBrowse={()=>void browse(workspace?.cwd)}/>}
       {surface==='activity'&&<ActivityPage host={host} sessions={allSessions} canOperate={can('operate')} onNew={newChat} onOpen={id=>void showRuntime(id)} onAbort={id=>void client.execution.abort(id).then(()=>client.host.describe()).then(setHost).catch(fail)} onRelease={id=>void releaseRuntime(id)}/>}
-      {surface==='customize'&&workspace&&<section className="workspace-page customize-page"><header><div><span>让 Pi 按你的方式工作</span><h1>自定义</h1><p>Skills 与指令沿用主机上的原生文件。</p></div><span className="page-scope-label"><Icon name="folder" size={13}/>{workspace.name}</span></header>{can('admin')?<ResourcesManager client={client} workspace={workspace} snapshot={snapshot} onDirtyChange={setResourceDirty} onUseSkill={name=>navigate('chat',()=>{setDraft(previous=>'/skill:'+name+' '+previous);setTimeout(()=>input.current?.focus(),0);})}/>:<div className="workspace-page-empty">此设备没有资源管理权限。</div>}</section>}
-      {surface==='settings'&&workspace&&<SettingsPage host={host} workspace={workspace} config={settingsConfiguration} snapshot={snapshot} preferences={preferences} models={modelCatalog} sessions={allSessions} tab={settingsTab} onTab={tab=>{setSettingsTab(tab);if(tab==='archive')loadAllSessions();}} canOperate={can('operate')} canAdmin={can('admin')} authSecurity={authSecurity} hostNetwork={hostNetwork} onSetPassword={async(next,curr)=>{try{const s=await client.devices.setPassword(next,curr);setAuthSecurity(s);setAuthMethods(prev=>({...prev,passwordEnabled:s.passwordEnabled}));setNotice(next?'登录密码已更新。':'登录密码已清除。');}catch(e){fail(e);throw e;}}} onSetupTotp={async()=>{try{return await client.devices.setupTotp();}catch(e){fail(e);throw e;}}} onVerifyTotp={async code=>{try{const s=await client.devices.verifyTotp(code);setAuthSecurity(s);setAuthMethods(prev=>({...prev,totpRequiredForPassword:s.totpEnabled}));setNotice('TOTP 两步验证已启用。');}catch(e){fail(e);throw e;}}} onDisableTotp={async()=>{try{const s=await client.devices.disableTotp();setAuthSecurity(s);setAuthMethods(prev=>({...prev,totpRequiredForPassword:s.totpEnabled}));setNotice('TOTP 两步验证已停用。');}catch(e){fail(e);throw e;}}} onCreateKey={async(name,scopes)=>{try{const created=await client.devices.createKey(name,scopes);setAuthSecurity(await client.devices.security());setNotice('API Key 已签发（明文仅展示一次）。');return created;}catch(e){fail(e);throw e;}}} onRevokeKey={async id=>{try{await client.devices.revokeKey(id);setAuthSecurity(await client.devices.security());setNotice('API Key 已撤销。');}catch(e){fail(e);}}} onSaveHostNetwork={async patch=>{try{const next=await client.host.saveNetwork(patch as Partial<HostNetworkConfig>);setHostNetwork(next);setNotice(next.restartRequired?'监听配置已保存至 host.json，重启主机服务后按新地址生效。':'Host 监听配置已保存并应用。');}catch(e){fail(e);throw e;}}} onPreferences={patch=>void savePreferences(patch)} onDefault={async(model,thinking)=>{await saveConfig({model,thinking});}} onSaveConfig={saveConfig} onToggleExtension={async(path,enabled)=>{try{setConfiguration(await client.configuration.setExtensionEnabled(workspace.id,path,enabled));setNotice(enabled?'插件已启用，重载或新开会话后生效。':'插件已停用，重载或新开会话后生效。');}catch(e){fail(e);throw e;}}} onStartRuntime={!snapshot&&can('operate')?()=>{void openRuntime(workspace);}:undefined} onKey={async(provider,key)=>{try{if(snapshot&&snapshot.status!=='starting')await client.auth.setKey(snapshot.id,provider,key);else await client.configuration.setKey(workspace.id,provider,key);await refreshConfiguration();setNotice('认证已通过原生 Pi 服务保存。');}catch(e){fail(e);throw e;}}} onOAuth={provider=>{if(snapshot&&snapshot.status!=='starting')void client.auth.login(snapshot.id,provider).catch(fail);else{pendingOAuth.current=provider;if(!snapshot)void openRuntime();}}} onRefresh={()=>void refreshConfiguration().catch(fail)} onModel={model=>{selectModel(model);navigate('chat');}} onCommand={action=>{if(action==='release'&&snapshot)void releaseRuntime(snapshot.id);else void command(action);}} onExport={snapshot?exportSessionHtml:undefined} onDevices={()=>setModal('devices')} onCustomize={()=>navigate('customize')} onRestore={ref=>void organize(ref,'archive')} onSession={session=>void inspectSession(session)}/>}
+      {surface==='customize'&&workspace&&<section className="workspace-page customize-page"><header><div><span>让 Pi 按你的方式工作</span><h1>自定义</h1><p>Skills 与指令沿用主机上的原生文件。</p></div><span className="page-scope-label"><Icon name="folder" size={13}/>{workspace.name}</span></header>{can('admin')?<ResourcesManager client={client} workspace={workspace} snapshot={snapshot} refreshKey={resourceRefreshKey} onDirtyChange={setResourceDirty} onResourcesChanged={() => void refreshComposerSkills()} onUseSkill={name=>navigate('chat',()=>{setDraft(previous=>'/skill:'+name+' '+previous);setTimeout(()=>input.current?.focus(),0);})}/>:<div className="workspace-page-empty">此设备没有资源管理权限。</div>}</section>}
+      {surface==='settings'&&workspace&&<SettingsPage host={host} workspace={workspace} config={settingsConfiguration} snapshot={snapshot} preferences={preferences} models={modelCatalog} sessions={allSessions} tab={settingsTab} onTab={tab=>{setSettingsTab(tab);if(tab==='archive')loadAllSessions();}} canOperate={can('operate')} canAdmin={can('admin')} refreshing={configLoading} authSecurity={authSecurity} hostNetwork={hostNetwork} onSetPassword={async(next,curr)=>{try{const s=await client.devices.setPassword(next,curr);setAuthSecurity(s);setAuthMethods(prev=>({...prev,passwordEnabled:s.passwordEnabled}));setNotice(next?'登录密码已更新。':'登录密码已清除。');}catch(e){fail(e);throw e;}}} onSetupTotp={async()=>{try{return await client.devices.setupTotp();}catch(e){fail(e);throw e;}}} onVerifyTotp={async code=>{try{const s=await client.devices.verifyTotp(code);setAuthSecurity(s);setAuthMethods(prev=>({...prev,totpRequiredForPassword:s.totpEnabled}));setNotice('TOTP 两步验证已启用。');}catch(e){fail(e);throw e;}}} onDisableTotp={async()=>{try{const s=await client.devices.disableTotp();setAuthSecurity(s);setAuthMethods(prev=>({...prev,totpRequiredForPassword:s.totpEnabled}));setNotice('TOTP 两步验证已停用。');}catch(e){fail(e);throw e;}}} onCreateKey={async(name,scopes)=>{try{const created=await client.devices.createKey(name,scopes);setAuthSecurity(await client.devices.security());setNotice('API Key 已签发（明文仅展示一次）。');return created;}catch(e){fail(e);throw e;}}} onRevokeKey={async id=>{try{await client.devices.revokeKey(id);setAuthSecurity(await client.devices.security());setNotice('API Key 已撤销。');}catch(e){fail(e);}}} onSaveHostNetwork={async patch=>{try{const next=await client.host.saveNetwork(patch as Partial<HostNetworkConfig>);setHostNetwork(next);setNotice(next.restartRequired?'监听配置已保存至 host.json，重启主机服务后按新地址生效。':'Host 监听配置已保存并应用。');}catch(e){fail(e);throw e;}}} onPreferences={patch=>void savePreferences(patch)} onDefault={async(model,thinking)=>{await saveConfig({model,thinking});}} onSaveConfig={saveConfig} onToggleExtension={async(path,enabled)=>{try{setConfiguration(await client.configuration.setExtensionEnabled(workspace.id,path,enabled));setNotice(enabled?'插件已启用，重载或新开会话后生效。':'插件已停用，重载或新开会话后生效。');}catch(e){fail(e);throw e;}}} onStartRuntime={!snapshot&&can('operate')?()=>{void openRuntime(workspace);}:undefined} onKey={async(provider,key)=>{try{if(snapshot&&snapshot.status!=='starting')await client.auth.setKey(snapshot.id,provider,key);else await client.configuration.setKey(workspace.id,provider,key);await refreshConfiguration();setNotice('认证已通过原生 Pi 服务保存。');}catch(e){fail(e);throw e;}}} onOAuth={provider=>{if(snapshot&&snapshot.status!=='starting')void client.auth.login(snapshot.id,provider).catch(fail);else{pendingOAuth.current=provider;if(!snapshot)void openRuntime();}}} onRefresh={()=>void refreshConfiguration().catch(fail)} onModel={model=>{selectModel(model);navigate('chat');}} onCommand={action=>{if(action==='release'&&snapshot)void releaseRuntime(snapshot.id);else void command(action);}} onExport={snapshot?exportSessionHtml:undefined} onDevices={()=>setModal('devices')} onCustomize={()=>navigate('customize')} onRestore={ref=>void organize(ref,'archive')} onSession={session=>void inspectSession(session)}/>}
       {surface==='chat'&&<div className={`conversation-column ${!messages.length && snapshot?.status !== 'starting' && !snapshot?.streaming ? 'is-empty' : ''}`}><div className="conversation-scroll" ref={scroll} onScroll={() => { const el = scroll.current; if (!el || programmaticScroll.current) return; const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140; stick.current = nearBottom; setScrolledUp(!nearBottom); }}>
+        {messages.length > 0 && snapshot?.status === 'starting' && <div className="runtime-boot-banner" role="status"><span className="spinner tiny" /><span>正在唤醒 Pi 运行时并加载扩展与工具…</span></div>}
         {messages.length ? <Transcript messages={messages} streaming={snapshot?.streaming} canAct={canAct} sessionKey={activeSessionKey} workspaceId={workspace?.id} scrollContainerRef={scroll} stickRef={stick} programmaticScrollRef={programmaticScroll} resolveFiles={resolveTranscriptFiles} onOpenFile={openResolvedFile} onPreviewDataImage={previewDataImage} onRegenerate={entryId => void command('regenerate', {entryId})} onEdit={(entryId, text) => void command('edit', {entryId, text})} onFork={entryId => void command('fork', {entryId, position: 'at'})} /> : snapshot?.status === 'starting' ? <div className="runtime-loading"><div className="spinner" /><h2>正在准备会话</h2><p>读取 Pi 配置、加载扩展和项目资源…</p></div> : <section className="welcome shell-welcome"><div className="welcome-symbol">π</div><span className="welcome-eyebrow">你的项目，随时继续</span><h1>从这里，开始下一步。</h1><p>提一个问题，或把想完成的工作交给 Pi。</p><div className="welcome-project-bar"><button className="welcome-project" title={workspace?.cwd} onClick={() => void browse(workspace?.cwd)}><Icon name="folder" size={14} /><span>{workspace?.name}</span><Icon name="down" size={12} /></button>{recent.filter(item => item.id !== workspace?.id).slice(0, 3).map(item => <button key={item.id} className="welcome-recent-chip" title={item.cwd} onClick={() => void chooseWorkspace(item.cwd)}><Icon name="folder" size={12} /><span>{item.name}</span></button>)}</div></section>}
         {snapshot?.streaming && <div className="working-line"><span className="working-dots"><i /><i /><i /></span><span>{snapshot.isRetrying ? '模型请求退避重试中…' : snapshot.isCompacting ? '正在压缩上下文…' : snapshot.statuses.working ? strip(snapshot.statuses.working) : 'Pi 正在工作'}</span>{snapshot.isRetrying && <button type="button" onClick={() => void command('abortRetry')}><Icon name="stop" size={12} />中止重试</button>}<button onClick={() => void command('abort')}><Icon name="stop" size={12} />停止</button></div>}
         {snapshot?.bashRunning && <div className="working-line bash-working-line"><span className="working-dots"><i /><i /><i /></span><span>{bashOutput ? bashOutput.split('\n').at(-1) || '正在执行本地命令…' : '正在执行本地命令…'}</span><button onClick={() => void command('abortBash')}><Icon name="stop" size={12} />中止 Bash</button></div>}
@@ -499,24 +614,25 @@ export default function App() {
           {(skillPickerOpen||(/^\/[^\s]*$/.test(draft)&&suggestions.length>0))&&<div className="composer-assist"><header><span>{skillPickerOpen?'使用一个 Skill':'命令、模板与 Skills'}</span><small>↑↓ 选择 · Tab 补全</small><button type="button" aria-label="关闭命令建议" onClick={()=>{setSkillPickerOpen(false);if(draft==='/')setDraft('');}}><Icon name="close" size={13}/></button></header>{suggestions.slice(0,7).map((item,idx)=><button type="button" key={item.id} className={idx===suggestionIndex?'is-active':''} onClick={()=>{setDraft(skillPickerOpen?item.text+draft:item.text);setSkillPickerOpen(false);input.current?.focus();}}><span className="composer-command-icon"><Icon name={item.skill?'spark':'terminal'} size={15}/></span><span><strong>{item.label} <em className="command-source-tag">{item.sourceLabel}</em></strong><small>{item.description}</small></span><kbd>↵</kbd></button>)}</div>}
           {attachments.length > 0 && <div className="attachments">{attachments.map((a, i) => <span key={i}><Icon name="file" size={13} />{a.name}<button type="button" aria-label="移除附件" onClick={() => setAttachments(prev => prev.filter((_, j) => i !== j))}><Icon name="close" size={12} /></button></span>)}</div>}
           <div className="composer-toolbar"><input ref={fileInput} type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,.md,.txt,.ts,.tsx,.js,.json,.csv,.py,.css,.html,.log" hidden onChange={e => { void attach(e.target.files).catch(fail); e.target.value = ''; }} /><div className="composer-add-wrap"><button type="button" className="icon-button composer-add-button" aria-label="添加文件、图片或能力" aria-expanded={composerMenu} disabled={!can('operate')} onClick={()=>setComposerMenu(!composerMenu)}><Icon name="plus" size={19}/></button>{composerMenu&&<div className="composer-add-menu" role="menu"><button type="button" role="menuitem" onClick={()=>{fileInput.current?.click();setComposerMenu(false);}}><Icon name="attach" size={16}/>添加图片或文本文件</button><button type="button" role="menuitem" onClick={()=>{setPanel('files');setComposerMenu(false);}}><Icon name="folder" size={16}/>浏览项目文件</button><button type="button" role="menuitem" onClick={()=>{setSkillPickerOpen(true);setComposerMenu(false);input.current?.focus();}}><Icon name="spark" size={16}/>使用 Skill</button></div>}</div><ModelPicker models={modelCatalog} value={selectedModel} favorites={preferences.favoriteModels} disabled={!can('operate')||snapshot?.streaming||snapshot?.status==='starting'} onSelect={selectModel} onFavorite={id=>void savePreferences({favoriteModels:preferences.favoriteModels.includes(id)?preferences.favoriteModels.filter(value=>value!==id):[id,...preferences.favoriteModels]})} onSettings={()=>{setSettingsTab('models');void settings();}}/><select className="thinking-select" aria-label="思考等级" title="当前模型的思考等级" disabled={snapshot?.streaming||snapshot?.status==='starting'||!can('operate')} value={selectedThinking} onChange={e=>snapshot?void command('thinking',{thinking:e.target.value}):setStartupThinking(e.target.value)}>{composerThinkingLevels.map(level=><option key={level} value={level}>思考 · {level}</option>)}</select>
-            <div className="composer-spacer" />{snapshot?.streaming && <select className="behavior-select" aria-label="追加方式" value={behavior} onChange={e => setBehavior(e.target.value as 'steer' | 'followUp')}><option value="steer">插入当前任务</option><option value="followUp">完成后执行</option></select>}<button className="send-button" title={snapshot?.streaming?'追加消息':'发送消息'} aria-label={snapshot?.streaming?'追加消息':'发送消息'} disabled={busy || !can('operate') || snapshot?.status === 'starting' || (!draft.trim() && !attachments.length)}>{busy ? <span className="spinner tiny" /> : <Icon name="arrow" size={18} />}</button></div>
+            <div className="composer-spacer" />{snapshot?.streaming && <select className="behavior-select" aria-label="追加方式" value={behavior} onChange={e => setBehavior(e.target.value as 'steer' | 'followUp')}><option value="steer">插入当前任务</option><option value="followUp">完成后执行</option></select>}<button className={`send-button ${busy ? 'is-loading' : ''}`} title={snapshot?.streaming?'追加消息':'发送消息'} aria-label={snapshot?.streaming?'追加消息':'发送消息'} disabled={busy || !can('operate') || snapshot?.status === 'starting' || (!draft.trim() && !attachments.length)}>{busy ? <span className="spinner tiny" /> : <Icon name="arrow" size={18} />}</button></div>
         </form>{!messages.length && snapshot?.status !== 'starting' && <div className="quick-actions"><button onClick={() => recentSession ? void inspectSession(recentSession) : newChat()}><Icon name="clock" size={14} />{recentSession ? '继续最近会话' : '新对话'}</button><button onClick={() => setPanel('files')}><Icon name="code" size={14} />项目文件</button><button onClick={() => {setSkillPickerOpen(true);input.current?.focus();}}><Icon name="terminal" size={14} />使用 Skills</button></div>}<div className="composer-footnote"><span>{snapshot?'任务在主机上执行，浏览器关闭后可重新连接':preferences.enterBehavior==='send'?'Enter 发送 · Shift Enter 换行':'⌘ / Ctrl Enter 发送 · Enter 换行'}</span><span className="composer-usage" title={usageTitle || undefined}>{snapshot && tokenParts.length > 0 && <span className="usage-tokens">{tokenParts.join(' ')}</span>}{context ? <span className={`usage-context ${contextLevel}`}><span className="usage-track"><i style={{ width: `${Math.max(0, Math.min(100, context.percent ?? 0))}%` }} /></span>{contextLabel}</span> : null}</span></div>
       </div></div>}
     </main>
 
     {surface==='chat'&&panel&&<aside className={`detail-panel ${panel === 'files' && file && !fileModalOpen ? 'is-previewing' : ''}`}><header><h3><Icon name={panel === 'files' ? 'folder' : panel === 'tasks' ? 'tasks' : 'branch'} size={16} />{panel === 'files' ? (file && !fileModalOpen ? folderName(file.path) : '文件与预览') : panel === 'tasks' ? '工作区 · 计划与扩展' : '会话分支'}</h3><div className="detail-panel-head-actions">{panel === 'files' && file && !fileModalOpen && <><button type="button" className="icon-button" title="返回文件列表" aria-label="返回文件列表" onClick={() => { setFile(undefined); setFileDiff(undefined); }}><Icon name="return" size={15} /></button><button type="button" className="icon-button" title="弹窗放大查看" aria-label="弹窗放大查看" onClick={() => setFileModalOpen(true)}><Icon name="spark" size={15} /></button></>}<button className="icon-button" aria-label="关闭右侧工作区" onClick={() => setPanel(null)}><Icon name="close" size={16} /></button></div></header>
       <div className="inspector-tabs">{(['files','tasks','tree'] as const).map(tab=><button key={tab} className={panel===tab?'active':''} onClick={()=>setPanel(tab)}>{tab==='files'?<>文件{workspaceDiff?.files.length?<small>{workspaceDiff.files.length}</small>:null}</>:tab==='tasks'?<>工作区{workspaceAttentionCount>0?<small>{workspaceAttentionCount}</small>:null}</>:'分支'}</button>)}</div>
-      {panel === 'files' && (file && !fileModalOpen ? <div className="docked-file-preview"><FilePreview file={file} fileDiff={fileDiff} diffLoading={fileDiffLoading} gitAvailable={workspaceDiff?.gitAvailable} initialMode={filePreviewMode} canOperate={can('operate')} onRefreshDiff={path => void refreshFileDiff(path)} onReference={path => { navigate('chat', () => { setDraft(previous => previous + (previous ? '\n\n' : '') + '参考项目文件：' + path + '\n'); setTimeout(() => input.current?.focus(), 0); }); }} /></div> : <>
+      {panel === 'files' && (file && !fileModalOpen ? <div className="docked-file-preview">{fileLoading && <div className="panel-loading-strip"><span className="spinner tiny" /><span>正在读取文件…</span></div>}<FilePreview file={file} fileDiff={fileDiff} diffLoading={fileDiffLoading} gitAvailable={workspaceDiff?.gitAvailable} initialMode={filePreviewMode} canOperate={can('operate')} onRefreshDiff={path => void refreshFileDiff(path)} onReference={path => { navigate('chat', () => { setDraft(previous => previous + (previous ? '\n\n' : '') + '参考项目文件：' + path + '\n'); setTimeout(() => input.current?.focus(), 0); }); }} /></div> : <>
         <div className="files-panel-tabs">
           <div className="projects-segmented" role="tablist">
             <button type="button" className={filesTab === 'browse' ? 'active' : ''} onClick={() => setFilesTab('browse')}>目录</button>
             <button type="button" className={filesTab === 'diff' ? 'active' : ''} onClick={() => { setFilesTab('diff'); void loadWorkspaceDiff(); }}>变更{workspaceDiff?.files.length ? ` (${workspaceDiff.files.length})` : ''}</button>
           </div>
-          <button type="button" className="icon-button" title="刷新" aria-label="刷新文件与变更" onClick={() => { void loadFiles(files?.path ?? ''); void loadWorkspaceDiff(); }}><Icon name="refresh" size={13} /></button>
+          <button type="button" className={`icon-button ${(filesLoading || diffLoading) ? 'is-spinning' : ''}`} title="刷新" aria-label="刷新文件与变更" aria-busy={filesLoading || diffLoading || undefined} onClick={() => { void loadFiles(files?.path ?? ''); void loadWorkspaceDiff(); }}><Icon name="refresh" size={13} /></button>
         </div>
         {filesTab === 'browse' ? <>
           <div className="file-path"><button onClick={() => void loadFiles(files?.path ? files.path.split(/[\\/]/).slice(0, -1).join('/') : '')}>↑</button><code>{files?.path || workspace?.name}</code></div>
-          <div className="file-list">{files?.entries.map(entry => {
+          {fileLoading && <div className="panel-loading-strip"><span className="spinner tiny" /><span>正在加载文件预览…</span></div>}
+          <div className="file-list">{filesLoading && !files ? <div className="empty-detail"><div className="spinner" /><p>正在读取项目目录…</p></div> : files?.entries.map(entry => {
             const changed = entry.type === 'file' ? workspaceDiff?.files.find(d => d.path === entry.path) : undefined;
             return <button key={entry.path} onClick={() => entry.type === 'directory' ? void loadFiles(entry.path) : void readFile(entry.path)}>
               <Icon name={entry.type === 'directory' ? 'folder' : 'file'} size={15} />
@@ -524,7 +640,7 @@ export default function App() {
               {changed && <em className={`file-git-dot status-${changed.status}`} title={`${changed.status} (+${changed.additions}/-${changed.deletions})`}>{changed.status === 'deleted' ? 'D' : changed.status === 'added' || changed.status === 'untracked' ? 'A' : 'M'}</em>}
               {entry.type === 'file' && <small>{human(entry.size)}</small>}
             </button>;
-          })}{!files?.entries.length && <p className="muted empty-detail">此目录为空</p>}</div>
+          })}{!filesLoading && !files?.entries.length && <p className="muted empty-detail">此目录为空</p>}</div>
         </> : <div className="diff-file-list">
           {workspaceDiff?.branch && <div className="diff-branch-bar"><Icon name="branch" size={13} /><code>{workspaceDiff.branch}</code>{workspaceDiff.truncated && <small>仅展示前 60 个变更</small>}</div>}
           {diffLoading && !workspaceDiff ? <div className="empty-detail"><div className="spinner" /><p>正在检查 Git 变更…</p></div> : !workspaceDiff?.gitAvailable ? <div className="empty-detail"><Icon name="branch" size={26} /><p>非 Git 工作区</p><small>当前文件夹未初始化 Git 仓库。</small></div> : !workspaceDiff.files.length ? <div className="empty-detail"><Icon name="check" size={26} /><p>工作区干净</p><small>没有未提交的文件变更。</small></div> : workspaceDiff.files.map(entry => <button key={entry.path} type="button" className="diff-file-row" onClick={() => void openDiffEntry(entry)}>

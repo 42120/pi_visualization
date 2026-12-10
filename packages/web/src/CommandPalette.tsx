@@ -1,10 +1,10 @@
 import {useEffect, useRef, useState} from 'react';
 import Icon from './Icon';
-import {searchText} from './workbench-state';
+import {rankPaletteItems} from './workbench-state';
 export interface PaletteAction {id:string; label:string; detail?:string; group:string; icon:string; run:()=>void}
 export default function CommandPalette({actions,onClose}:{actions:PaletteAction[];onClose:()=>void}){
   const [query,setQuery]=useState('');const [selected,setSelected]=useState(0);const input=useRef<HTMLInputElement>(null);const list=useRef<HTMLDivElement>(null);
-  const filtered=actions.filter(action=>searchText(query,action.label+' '+(action.detail??'')+' '+action.group)).slice(0,50);
+  const filtered=rankPaletteItems(actions,query);
   useEffect(()=>{const previous=document.activeElement as HTMLElement;input.current?.focus();return()=>previous?.focus();},[]);
   useEffect(()=>{setSelected(0);},[query]);
   useEffect(()=>{list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});},[selected]);

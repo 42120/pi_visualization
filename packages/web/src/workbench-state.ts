@@ -50,6 +50,80 @@ export function sessionTitle(session: Pick<SessionInfo,'name'|'firstMessage'>) {
 export function folderName(path: string) {return path.split(/[\\/]/).filter(Boolean).at(-1) || path;}
 export function searchText(query: string, value: string) {return query.toLocaleLowerCase().trim().split(/\s+/).every(word => value.toLocaleLowerCase().includes(word));}
 
+export interface CommandSuggestionItem {id: string; label: string; text: string; description?: string; skill: boolean; sourceLabel: string}
+
+/**
+ * Matches and ranks slash commands/skills with shortest-match priority:
+ * exact match first, then shortest prefix match, then commands before skills.
+ */
+export function matchCommandSuggestions<T extends CommandSuggestionItem>(items: T[], draft: string, pickerOpen = false): T[] {
+  const q = draft.trim().toLowerCase();
+  if (pickerOpen) {
+    return [...items].sort((a, b) => a.label.length - b.label.length || a.label.localeCompare(b.label));
+  }
+  if (!q) return items;
+  return items
+    .filter(item => item.label.toLowerCase().startsWith(q))
+    .sort((a, b) => {
+      const al = a.label.toLowerCase();
+      const bl = b.label.toLowerCase();
+      const exactA = al === q ? 0 : 1;
+      const exactB = bl === q ? 0 : 1;
+      if (exactA !== exactB) return exactA - exactB;
+      if (al.length !== bl.length) return al.length - bl.length;
+      if (a.skill !== b.skill) return Number(a.skill) - Number(b.skill);
+      return al.localeCompare(bl);
+    });
+}
+
+/**
+ * Ranks CommandPalette results using shortest-match priority when a query is present,
+ * keeping each group contiguous so section headers never repeat.
+ */
+export function rankPaletteItems<T extends {label: string; detail?: string; group: string}>(items: T[], query: string): T[] {
+  const trimmed = query.trim().toLowerCase();
+  const matched = items.filter(item => searchText(query, item.label + ' ' + (item.detail ?? '') + ' ' + item.group));
+  if (!trimmed) return matched.slice(0, 50);
+
+  const qBody = trimmed.startsWith('/') ? trimmed.slice(1) : trimmed;
+  const scoreOf = (item: T): [number, number] => {
+    const label = item.label.toLowerCase();
+    const body = label.startsWith('/') ? label.slice(1) : label;
+    if (label === trimmed || (qBody && body === qBody)) return [0, label.length];
+    if (label.startsWith(trimmed) || (qBody && body.startsWith(qBody))) return [1, label.length];
+    if (label.includes(trimmed) || (qBody && body.includes(qBody))) return [2, label.length];
+    return [3, label.length];
+  };
+
+  const groups = new Map<string, {best: [number, number]; order: number; items: {item: T; score: [number, number]; index: number}[]}>();
+  matched.forEach((item, index) => {
+    const score = scoreOf(item);
+    let bucket = groups.get(item.group);
+    if (!bucket) {
+      bucket = {best: score, order: groups.size, items: []};
+      groups.set(item.group, bucket);
+    } else if (score[0] < bucket.best[0] || (score[0] === bucket.best[0] && score[1] < bucket.best[1])) {
+      bucket.best = score;
+    }
+    bucket.items.push({item, score, index});
+  });
+
+  const orderedGroups = [...groups.values()].sort((a, b) =>
+    a.best[0] - b.best[0] || a.best[1] - b.best[1] || a.order - b.order
+  );
+  const result: T[] = [];
+  for (const group of orderedGroups) {
+    group.items.sort((a, b) =>
+      a.score[0] - b.score[0] || a.score[1] - b.score[1] || a.index - b.index
+    );
+    for (const entry of group.items) {
+      result.push(entry.item);
+      if (result.length >= 50) return result;
+    }
+  }
+  return result;
+}
+
 export interface DraftAttachment {name: string; mimeType: string; data: string}
 export interface Draft {text: string; attachments: DraftAttachment[]}
 export type Drafts = Record<string, Draft>;
