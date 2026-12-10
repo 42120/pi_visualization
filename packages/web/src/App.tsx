@@ -85,7 +85,7 @@ export default function App() {
   const [configuration, setConfiguration] = useState<ConfigurationInfo>(); const [startupModel, setStartupModel] = useState(''); const [startupThinking, setStartupThinking] = useState(''); const [composerSkills,setComposerSkills] = useState<ManagedResource[]>([]);
   const [runtimeProviders,setRuntimeProviders] = useState<AuthProvider[]>([]);
   const [renaming,setRenaming] = useState<SessionInfo>(); const [renameText,setRenameText] = useState(''); const [undo,setUndo] = useState<()=>void>(); const [scrolledUp,setScrolledUp] = useState(false); const [dropActive,setDropActive] = useState(false); const [composerMenu,setComposerMenu] = useState(false); const [skillPickerOpen,setSkillPickerOpen] = useState(false); const [suggestionIndex,setSuggestionIndex] = useState(0); const [bashOutput,setBashOutput] = useState('');
-  const [sidebarOpen, setSidebarOpen] = useState(false); const [panel, setPanel] = useState<'files' | 'tasks' | 'tree' | null>(() => {const value = new URLSearchParams(location.search).get('panel'); return ['files','tasks','tree'].includes(value??'') ? value as 'files' | 'tasks' | 'tree' : null;}); const [modal, setModal] = useState<'folder' | 'devices' | 'trust' | null>(null); const [resourceDirty, setResourceDirty] = useState(false); const [directory, setDirectory] = useState<Directory>(); const [folderPreview, setFolderPreview] = useState<Directory>(); const [folderPreviewLoading, setFolderPreviewLoading] = useState(false); const [folderInputStatus, setFolderInputStatus] = useState<'ok' | 'invalid'>('ok'); const [folderSubFilter, setFolderSubFilter] = useState(''); const [directoryInput, setDirectoryInput] = useState(''); const folderInputTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false); const [panel, setPanel] = useState<'files' | 'tasks' | 'tree' | null>(() => {const value = new URLSearchParams(location.search).get('panel'); return ['files','tasks','tree'].includes(value??'') ? value as 'files' | 'tasks' | 'tree' : null;}); const [modal, setModal] = useState<'folder' | 'devices' | 'trust' | null>(null); const [resourceDirty, setResourceDirty] = useState(false); const [directory, setDirectory] = useState<Directory>(); const [folderPreview, setFolderPreview] = useState<Directory>(); const [folderPreviewLoading, setFolderPreviewLoading] = useState(false); const [folderInputStatus, setFolderInputStatus] = useState<'ok' | 'invalid'>('ok'); const [folderSubFilter, setFolderSubFilter] = useState(''); const [directoryInput, setDirectoryInput] = useState(''); const folderInputTimer = useRef<ReturnType<typeof setTimeout> | null>(null); const [folderNativeMatches, setFolderNativeMatches] = useState<string[]>(); const [folderBrowserOnly, setFolderBrowserOnly] = useState(false); const nativeDirInput = useRef<HTMLInputElement>(null);
   const [trustAction, setTrustAction] = useState<{ workspace: Workspace; sessionRef?: string }>(); const [files, setFiles] = useState<FilePage>(); const [filesLoading, setFilesLoading] = useState(false); const [filesTab, setFilesTab] = useState<'browse' | 'diff'>('browse'); const [workspaceDiff, setWorkspaceDiff] = useState<WorkspaceDiff>(); const [diffLoading, setDiffLoading] = useState(false); const [file, setFile] = useState<FileContent>(); const [fileLoading, setFileLoading] = useState(false); const [fileDiff, setFileDiff] = useState<DiffEntry>(); const [filePreviewMode, setFilePreviewMode] = useState<PreviewMode>(); const [fileDiffLoading, setFileDiffLoading] = useState(false); const [fileModalOpen, setFileModalOpen] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false); const [configLoading, setConfigLoading] = useState(false); const [resourceRefreshKey, setResourceRefreshKey] = useState(0);
   const [resourceClosePrompt, setResourceClosePrompt] = useState(false);
@@ -450,7 +450,7 @@ export default function App() {
   async function organize(ref:string,action:'pin'|'archive'){const before={pinnedSessions:preferences.pinnedSessions,archivedSessions:preferences.archivedSessions};if(await savePreferences(organizeSession(preferences,ref,action))){setNotice(action==='pin'?(preferences.pinnedSessions.includes(ref)?'已取消置顶':'会话已置顶'):(preferences.archivedSessions.includes(ref)?'会话已恢复':'会话已归档，原生历史仍保留。'));setUndo(()=>()=>{void savePreferences(before);setNotice('已撤销');setUndo(undefined);});}}
   async function renameSession(){if(!renaming)return;setBusy(true);try{const changed=await client.sessions.rename(renaming.ref,renameText,renaming.modified);setPreview(previous=>previous?.session.ref===changed.ref?{...previous,session:changed}:previous);setRenaming(undefined);setNotice('会话名称已保存到原生历史。');void refreshSessions();loadAllSessions();}catch(e){fail(e);}finally{setBusy(false);}}
   async function chooseWorkspace(path: string) {navigate('chat',()=>{const epoch=++chatEpoch.current;void(async()=>{try { const ws = await client.workspaces.open(path);if(epoch!==chatEpoch.current)return;setWorkspace(ws); setRecent(await client.workspaces.recent()); setPreview(undefined); setSnapshot(undefined);setStartupModel('');setStartupThinking(''); setUrlState(ws.cwd); setModal(null); setSidebarOpen(false); setPanel(null); setFile(undefined); setFileModalOpen(false); setWorkspaceNotices([]); setError(''); } catch (e) { fail(e); }})();});}
-  async function browse(path?: string) {
+  async function browse(path?: string, preserveMatches = false) {
     if (folderInputTimer.current) { clearTimeout(folderInputTimer.current); folderInputTimer.current = null; }
     setFolderPreviewLoading(true);
     try {
@@ -460,12 +460,133 @@ export default function App() {
       setDirectoryInput(next.path);
       setFolderSubFilter('');
       setFolderInputStatus('ok');
+      setFolderBrowserOnly(false);
+      if (!preserveMatches) setFolderNativeMatches(undefined);
       setModal('folder');
     } catch (e) { fail(e); } finally { setFolderPreviewLoading(false); }
+  }
+  async function applyNativeDirectoryPick(picked: { name: string; directories: { name: string; path: string }[]; files: { name: string; size: number }[]; markers: string[]; readmeSnippet?: string }) {
+    setFolderPreviewLoading(true);
+    try {
+      const entryNames = [...picked.directories.map(d => d.name), ...picked.files.map(f => f.name)].slice(0, 40);
+      const { matches } = await client.workspaces.match(picked.name, entryNames, directory?.path ?? workspace?.cwd).catch(() => ({ matches: [] as string[] }));
+      if (matches.length > 0) {
+        setFolderNativeMatches(matches.length > 1 ? matches : undefined);
+        await browse(matches[0], true);
+        return;
+      }
+      if (!directory) {
+        try { setDirectory(await client.workspaces.browse(workspace?.cwd ?? host?.homeDir ?? '/')); } catch {}
+      }
+      setFolderNativeMatches(undefined);
+      setFolderBrowserOnly(true);
+      setFolderPreview({
+        path: picked.name,
+        parent: null,
+        directories: picked.directories,
+        files: picked.files,
+        roots: directory?.roots ?? host?.roots ?? [],
+        preview: {
+          sessionCount: 0,
+          isGitRepo: picked.markers.includes('.git'),
+          hasPiConfig: picked.markers.includes('.pi') || picked.markers.includes('AGENTS.md'),
+          markers: picked.markers,
+          readmeSnippet: picked.readmeSnippet,
+        },
+      });
+      setModal('folder');
+    } finally {
+      setFolderPreviewLoading(false);
+    }
+  }
+  async function handleNativeDirInput(fileList: FileList | null) {
+    if (!fileList?.length) return;
+    const filesArr = Array.from(fileList);
+    const firstRel = (filesArr[0] as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+    const rootName = firstRel.split('/')[0] || '选定目录';
+    const subDirs = new Set<string>();
+    const topFiles: { name: string; size: number }[] = [];
+    const markerSet = new Set<string>();
+    let readmeSnippet: string | undefined;
+    const markerNames = new Set(['.git', '.pi', 'AGENTS.md', 'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'pom.xml', 'README.md', 'Makefile']);
+    for (const f of filesArr) {
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+      const parts = rel.split('/').filter(Boolean);
+      if (parts.length === 2) {
+        const name = parts[1];
+        if (markerNames.has(name)) markerSet.add(name);
+        if (topFiles.length < 50) topFiles.push({ name, size: f.size });
+        if (!readmeSnippet && /^(?:readme\.md|agents\.md)$/i.test(name)) {
+          try {
+            const text = (await f.slice(0, 1024).text()).trim();
+            if (text) readmeSnippet = text.length >= 1024 ? text.slice(0, 900) + '…' : text;
+          } catch {}
+        }
+      } else if (parts.length > 2) {
+        const dirName = parts[1];
+        if (markerNames.has(dirName)) markerSet.add(dirName);
+        if (!dirName.startsWith('.')) subDirs.add(dirName);
+      }
+    }
+    await applyNativeDirectoryPick({
+      name: rootName,
+      directories: [...subDirs].sort((a, b) => a.localeCompare(b)).map(name => ({ name, path: `${rootName}/${name}` })),
+      files: topFiles.sort((a, b) => a.name.localeCompare(b.name)),
+      markers: [...markerSet],
+      readmeSnippet,
+    });
+  }
+  async function openNativeDirectoryPicker() {
+    type NativeHandle = { kind: 'file' | 'directory'; name: string; getFile?: () => Promise<File> };
+    type NativeDirHandle = { name: string; values?: () => AsyncIterable<NativeHandle> };
+    const win = window as unknown as { showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<NativeDirHandle> };
+    if (typeof win.showDirectoryPicker === 'function') {
+      try {
+        const handle = await win.showDirectoryPicker({ mode: 'read' });
+        const dirs: { name: string; path: string }[] = [];
+        const files: { name: string; size: number }[] = [];
+        const markers: string[] = [];
+        const markerNames = new Set(['.git', '.pi', 'AGENTS.md', 'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'pom.xml', 'README.md', 'Makefile']);
+        let readmeSnippet: string | undefined;
+        if (handle.values) {
+          let count = 0;
+          for await (const entry of handle.values()) {
+            if (count++ > 200) break;
+            if (markerNames.has(entry.name)) markers.push(entry.name);
+            if (entry.kind === 'directory') {
+              if (!entry.name.startsWith('.')) dirs.push({ name: entry.name, path: `${handle.name}/${entry.name}` });
+            } else if (entry.kind === 'file') {
+              try {
+                const fileObj = await entry.getFile?.();
+                if (files.length < 50) files.push({ name: entry.name, size: fileObj?.size ?? 0 });
+                if (!readmeSnippet && fileObj && /^(?:readme\.md|agents\.md)$/i.test(entry.name)) {
+                  const text = (await fileObj.slice(0, 1024).text()).trim();
+                  if (text) readmeSnippet = text.length >= 1024 ? text.slice(0, 900) + '…' : text;
+                }
+              } catch {
+                if (files.length < 50) files.push({ name: entry.name, size: 0 });
+              }
+            }
+          }
+        }
+        await applyNativeDirectoryPick({
+          name: handle.name,
+          directories: dirs.sort((a, b) => a.name.localeCompare(b.name)),
+          files: files.sort((a, b) => a.name.localeCompare(b.name)),
+          markers,
+          readmeSnippet,
+        });
+        return;
+      } catch (e) {
+        if (e instanceof Error && e.name === 'AbortError') return;
+      }
+    }
+    nativeDirInput.current?.click();
   }
   async function previewFolder(path: string, syncInput = true) {
     if (syncInput) setDirectoryInput(path);
     setFolderInputStatus('ok');
+    setFolderBrowserOnly(false);
     if (folderPreview?.path === path) return;
     setFolderPreviewLoading(true);
     try {
@@ -715,6 +836,7 @@ export default function App() {
             <button type="button" className={filesTab === 'browse' ? 'active' : ''} onClick={() => setFilesTab('browse')}>目录</button>
             <button type="button" className={filesTab === 'diff' ? 'active' : ''} onClick={() => { setFilesTab('diff'); void loadWorkspaceDiff(); }}>变更{workspaceDiff?.files.length ? ` (${workspaceDiff.files.length})` : ''}</button>
           </div>
+          <button type="button" className="icon-button" title="打开文件目录（浏览器原生选择）" aria-label="打开文件目录" onClick={() => void openNativeDirectoryPicker()}><Icon name="folder" size={13} /></button>
           <button type="button" className={`icon-button ${(filesLoading || diffLoading) ? 'is-spinning' : ''}`} title="刷新" aria-label="刷新文件与变更" aria-busy={filesLoading || diffLoading || undefined} onClick={() => { void loadFiles(files?.path ?? ''); void loadWorkspaceDiff(); }}><Icon name="refresh" size={13} /></button>
         </div>
         {filesTab === 'browse' ? <>
@@ -764,10 +886,12 @@ export default function App() {
     {renaming&&<Modal title="重命名会话" onClose={()=>setRenaming(undefined)}><form className="rename-session-form" onSubmit={e=>{e.preventDefault();void renameSession();}}><label>会话名称<input data-autofocus aria-label="会话名称" maxLength={200} value={renameText} onChange={e=>setRenameText(e.target.value)} required/></label><p>名称与 CLI 共用，会保存在原生会话历史中。</p><footer><button type="button" className="secondary" onClick={()=>setRenaming(undefined)}>取消</button><button className="primary" disabled={busy||!renameText.trim()}>{busy?'保存中…':'保存名称'}</button></footer></form></Modal>}
     {surface==='customize'&&resourceClosePrompt&&<UnsavedChangesDialog onKeep={()=>{pendingNavigation.current=undefined;setResourceClosePrompt(false);}} onDiscard={()=>{const go=pendingNavigation.current;pendingNavigation.current=undefined;setResourceClosePrompt(false);go?.();}}/>}
     {surface!=='chat'&&snapshot&&snapshot.interactions.length>0&&<Modal title="Pi 需要你的输入" onClose={()=>navigate('chat')}><div className="global-interactions">{snapshot.interactions.map(item=><InteractionCard key={item.id} item={item} respond={value=>{void client.interactions.respond(snapshot.id,item.id,value).catch(fail);}} sendKey={item.kind==='custom'?key=>{void client.interactions.sendKey(snapshot.id,item.id,key).catch(fail);}:undefined}/>)}</div></Modal>}
+    <input ref={nativeDirInput} type="file" hidden multiple {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={e => { void handleNativeDirInput(e.target.files); e.target.value = ''; }} />
     {modal === 'folder' && <Modal title="选择新项目目录" wide className="folder-browser-modal" onClose={() => setModal(null)}>
       <form className="folder-unified-bar" onSubmit={e => { e.preventDefault(); void browse(directoryInput.trim() || undefined); }}>
         {directory?.parent && <button type="button" className="icon-button folder-up-icon" title={`返回上一级 (${folderName(directory.parent)})`} aria-label="返回上一级" onClick={() => void browse(directory.parent!)}><Icon name="arrow" size={15} /></button>}
         <input aria-label="主机目录路径" className={folderInputStatus === 'invalid' ? 'is-invalid' : ''} value={directoryInput} onChange={e => onDirectoryPathChange(e.target.value)} placeholder="输入路径自动预览，或点选下方目录…" />
+        <button type="button" className="secondary small folder-native-btn" title="使用浏览器原生文件目录选择器" onClick={() => void openNativeDirectoryPicker()}><Icon name="folder" size={13} />打开文件目录</button>
         <button type="submit" className={`secondary small folder-refresh-btn ${folderPreviewLoading ? 'is-spinning' : ''}`} title="刷新当前路径与目录预览"><Icon name="refresh" size={13} />刷新预览</button>
       </form>
       <div className="folder-breadcrumbs" aria-label="路径导航">
@@ -817,15 +941,17 @@ export default function App() {
                 {folderPreviewLoading && <span className="spinner tiny" />}
               </div>
               <div className="folder-preview-badges">
+                {folderBrowserOnly && <span className="fp-badge is-amber">浏览器本地预览（主机未匹配同名路径）</span>}
                 {meta?.isGitRepo && <span className="fp-badge is-green">Git 仓库</span>}
                 {meta?.hasPiConfig && <span className="fp-badge is-amber">含 Pi 配置 / 指令</span>}
                 <span className="fp-badge is-blue">{target.directories.length} 个子目录 · {target.files?.length ?? 0} 个文件</span>
               </div>
+              {folderNativeMatches && folderNativeMatches.length > 1 && <div className="folder-match-list"><span>发现多个同名目录：</span>{folderNativeMatches.map(m => <button key={m} type="button" className={target.path === m ? 'active' : ''} onClick={() => void browse(m, true)}>{m}</button>)}</div>}
               {Boolean(meta?.markers.length) && <div className="folder-preview-markers">{meta!.markers.map(m => <code key={m}>{m}</code>)}</div>}
               <div className="folder-preview-contents">
                 <div className="folder-preview-col">
                   <strong>子目录（{target.directories.length}）</strong>
-                  {target.directories.length ? <ul>{target.directories.slice(0, 20).map(d => <li key={d.path}><button type="button" onClick={() => void browse(d.path)} title="点击进入该子目录"><Icon name="folder" size={12} /><span>{d.name}</span></button></li>)}</ul> : <p className="muted">无子目录</p>}
+                  {target.directories.length ? <ul>{target.directories.slice(0, 20).map(d => <li key={d.path}>{folderBrowserOnly ? <span className="folder-preview-static"><Icon name="folder" size={12} /><span>{d.name}</span></span> : <button type="button" onClick={() => void browse(d.path)} title="点击进入该子目录"><Icon name="folder" size={12} /><span>{d.name}</span></button>}</li>)}</ul> : <p className="muted">无子目录</p>}
                 </div>
                 <div className="folder-preview-col">
                   <strong>文件（{target.files?.length ?? 0}）</strong>
@@ -838,8 +964,8 @@ export default function App() {
         </aside>
       </div>
       <footer className="modal-footer folder-modal-footer">
-        <button type="button" className="primary" disabled={!(folderPreview ?? directory)} onClick={() => { const chosen = folderPreview ?? directory; if (chosen) void chooseWorkspace(chosen.path); }}><Icon name="folder" size={15} />打开这个目录</button>
-        <code title={(folderPreview ?? directory)?.path}>{(folderPreview ?? directory)?.path}</code>
+        <button type="button" className="primary" disabled={folderBrowserOnly || !(folderPreview ?? directory)} onClick={() => { const chosen = folderPreview ?? directory; if (chosen && !folderBrowserOnly) void chooseWorkspace(chosen.path); }}><Icon name="folder" size={15} />打开这个目录</button>
+        <code title={folderBrowserOnly ? '仅浏览器本地预览，请在上方输入主机绝对路径' : (folderPreview ?? directory)?.path}>{folderBrowserOnly ? `${folderPreview?.path}（仅本地预览，请上方定位主机路径）` : (folderPreview ?? directory)?.path}</code>
         <button type="button" className="secondary" onClick={() => setModal(null)}>取消</button>
       </footer>
     </Modal>}

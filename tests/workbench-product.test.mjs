@@ -156,6 +156,8 @@ test('default serve startup preserves historical recent and native session proje
   assert.equal(rootBrowse.path,'/');
   assert.equal(rootBrowse.parent,null);
   assert.ok(rootBrowse.directories.length>0,'browsing filesystem root lists top-level directories');
+  const matched=await client.workspaces.match('demo-app',['README.md','.pi'],launchDir);
+  assert.equal(matched.matches[0],await realpath(oldRecent),'directory match resolves host path from folder name and children');
   const all=(await client.sessions.list()).map(s=>s.cwd);
   assert.ok(all.includes(oldNativeReal),'native historical session project outside launch cwd stays visible');
   const restricted=await startServer({cwd:launchDir,agentDir,stateDir:join(root,'state-restricted'),roots:[launchDir],port:0});t.after(()=>restricted.close());

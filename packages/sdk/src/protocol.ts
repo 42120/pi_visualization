@@ -10,6 +10,7 @@ export interface HostInfo { protocolVersion: 1; hostId: string; name: string; ve
 export interface Workspace { id: string; cwd: string; name: string; sessionDir: string; trusted: boolean | null; needsTrust: boolean }
 export interface DirectoryPreview { sessionCount: number; latestSessionAt?: string; isGitRepo: boolean; hasPiConfig: boolean; markers: string[]; readmeSnippet?: string }
 export interface Directory { path: string; parent: string | null; directories: { name: string; path: string; isProject?: boolean; sessionCount?: number }[]; files?: { name: string; size: number }[]; roots: string[]; preview?: DirectoryPreview }
+export interface DirectoryMatchResult { matches: string[] }
 export interface SessionInfo { ref: string; id: string; cwd: string; name?: string; created: string; modified: string; messageCount: number; firstMessage: string; runtimeId?: string; parentSessionPath?: string }
 export interface ContentBlock { type: string; text?: string; thinking?: string; data?: string; mimeType?: string; id?: string; name?: string; arguments?: Record<string, unknown>; [key: string]: unknown }
 export interface TranscriptMessage { role: string; content: string | ContentBlock[]; timestamp?: number; toolCallId?: string; toolName?: string; isError?: boolean; customType?: string; usage?: Record<string, unknown>; bashCommand?: string; exitCode?: number; cancelled?: boolean; truncated?: boolean; fullOutputPath?: string; fullOutputError?: string; excludeFromContext?: boolean; [key: string]: unknown }

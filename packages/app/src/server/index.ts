@@ -126,7 +126,8 @@ export async function startServer(options:StartServerOptions={}){
         }
         if(parts[0]==='host'&&!parts[1]&&method==='GET'){json(res,200,{protocolVersion:1,hostId:auth.hostId,name:hostname(),version:'0.1.0',piVersion:VERSION,initialCwd:cwd,homeDir,agentDir,roots:catalog.roots,device,runtimes:runtimes.summaries(),historyLocations:[join(agentDir,'sessions'),...(options.historyLocations??[]),...(options.sessionDir?[options.sessionDir]:[])]});return;}
         if(parts[0]==='preferences'){if(method==='POST'){auth.require(device,'operate');const input=await body(req);assert(input.settings&&typeof input.settings==='object'&&!Array.isArray(input.settings),'INVALID_ARGUMENT','Settings must be an object');catalog.savePreferences(input.settings as Record<string,unknown>);}json(res,200,{...catalog.preferences(),recent:await catalog.recent()});return;}
-        if(parts[0]==='directories'&&method==='GET'){json(res,200,await catalog.browse(url.searchParams.get('path')??undefined));return;}
+        if(parts[0]==='directories'&&!parts[1]&&method==='GET'){json(res,200,await catalog.browse(url.searchParams.get('path')??undefined));return;}
+        if(parts[0]==='directories'&&parts[1]==='match'&&method==='POST'){const input=await body(req);const entries=Array.isArray(input.entries)?input.entries.filter((v):v is string=>typeof v==='string'):[];const hint=typeof input.hintPath==='string'?input.hintPath:undefined;json(res,200,{matches:await catalog.matchDirectory(string(input.name,'directory name'),entries,hint)});return;}
         if(parts[0]==='workspaces'){if(method==='POST'){const input=await body(req);json(res,200,await catalog.open(string(input.path,'directory')));}else json(res,200,await catalog.recent());return;}
         if(parts[0]==='configuration'){
           const input=method==='POST'?await body(req):{};

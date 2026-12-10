@@ -1,5 +1,5 @@
 export * from './protocol.js';
-import type { HostInfo, Workspace, Directory, SessionInfo, SessionPreview, RuntimeSnapshot, HostEvent, OpenSessionInput, SubmitInput, Receipt, Device, Scope, FilePage, FileContent, ResolvedFileInfo, WorkspaceDiff, AuthProvider, ResourceCatalog, ResourceDocument, ResourceVersion, ConfigurationInfo, ConfigurationSaveInput, ApiKeyInfo, AuthMethodsInfo, AuthSecurityInfo, TotpSetupInfo, HostNetworkConfig, HostNetworkStatus } from './protocol.js';
+import type { HostInfo, Workspace, Directory, DirectoryMatchResult, SessionInfo, SessionPreview, RuntimeSnapshot, HostEvent, OpenSessionInput, SubmitInput, Receipt, Device, Scope, FilePage, FileContent, ResolvedFileInfo, WorkspaceDiff, AuthProvider, ResourceCatalog, ResourceDocument, ResourceVersion, ConfigurationInfo, ConfigurationSaveInput, ApiKeyInfo, AuthMethodsInfo, AuthSecurityInfo, TotpSetupInfo, HostNetworkConfig, HostNetworkStatus } from './protocol.js';
 
 export class WorkbenchError extends Error {
   constructor(public code: string, message: string, public details?: unknown) { super(message); this.name = 'WorkbenchError'; }
@@ -29,7 +29,12 @@ export class WorkbenchClient {
     preferences: () => this.request<{recent: Workspace[]; settings: Record<string, unknown>}>('/preferences'),
     savePreferences: (settings: Record<string, unknown>) => this.request('/preferences', { settings }),
   };
-  workspaces = { browse: (path?: string) => this.request<Directory>('/directories' + (path ? '?path=' + encodeURIComponent(path) : '')), open: (path: string) => this.request<Workspace>('/workspaces', {path}), recent: () => this.request<Workspace[]>('/workspaces') };
+  workspaces = {
+    browse: (path?: string) => this.request<Directory>('/directories' + (path ? '?path=' + encodeURIComponent(path) : '')),
+    match: (name: string, entries: string[], hintPath?: string) => this.request<DirectoryMatchResult>('/directories/match', {name, entries, hintPath}),
+    open: (path: string) => this.request<Workspace>('/workspaces', {path}),
+    recent: () => this.request<Workspace[]>('/workspaces'),
+  };
   sessions = {
     rename: (ref: string, name: string, modified?: string) => this.request<SessionInfo>('/sessions/' + encodeURIComponent(ref), {name, modified}),
     list: (workspaceId?: string, query = '') => this.request<SessionInfo[]>('/sessions?workspaceId=' + encodeURIComponent(workspaceId ?? '') + '&q=' + encodeURIComponent(query)),

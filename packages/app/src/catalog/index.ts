@@ -92,6 +92,79 @@ export class Catalog {
       preview:{sessionCount,latestSessionAt,isGitRepo:existsSync(join(current,'.git')),hasPiConfig:existsSync(join(current,'.pi'))||existsSync(join(current,'AGENTS.md')),markers,readmeSnippet},
     };
   }
+  async matchDirectory(name:string, entries:string[]=[], hintPath?:string):Promise<string[]>{
+    const target=name.trim();
+    if(!target||target.includes('/')||target.includes('\\')||target==='.'||target==='..')return[];
+    const sample=entries.filter(e=>typeof e==='string'&&e&&!e.includes('/')&&!e.includes('\\')).slice(0,40);
+    const seen=new Set<string>();
+    const scored:{path:string;score:number;depth:number}[]=[];
+    const minMatch=sample.length===0?0:Math.min(sample.length,sample.length<=3?sample.length:3);
+    const scoreDir=async(dirPath:string, depth:number)=>{
+      try{
+        const actual=await this.checkPath(dirPath);
+        if(seen.has(actual))return;
+        seen.add(actual);
+        if(basename(actual)!==target)return;
+        if(sample.length===0){scored.push({path:actual,score:1,depth});return;}
+        const children=new Set(await readdir(actual));
+        let hits=0;
+        for(const entry of sample)if(children.has(entry))hits++;
+        if(hits>=minMatch)scored.push({path:actual,score:hits/sample.length,depth});
+      }catch{}
+    };
+    const directCandidates=[
+      ...(hintPath?[hintPath,join(hintPath,target),join(dirname(hintPath),target)]:[]),
+      this.initialCwd,join(this.initialCwd,target),join(dirname(this.initialCwd),target),
+      ...this.store.value.recent,
+      ...this.store.value.recent.map(r=>join(r,target)),
+      ...this.roots.map(r=>join(r,target)),
+    ];
+    for(const c of directCandidates)await scoreDir(c,0);
+    if(scored.some(s=>s.score===1)){
+      return scored.sort((a,b)=>b.score-a.score||a.depth-b.depth).slice(0,5).map(s=>s.path);
+    }
+    const skip=new Set(['node_modules','.git','.cache','.npm','.nvm','.local','.ssh','.aws','.gnupg','proc','sys','dev','usr','var','lib','lib64','bin','sbin','boot','lost+found']);
+    const queue:{dir:string;depth:number}[]=[];
+    const queued=new Set<string>();
+    const enqueue=async(p:string, depth:number)=>{
+      try{
+        const actual=await this.checkPath(p);
+        if(queued.has(actual))return;
+        queued.add(actual);
+        queue.push({dir:actual,depth});
+      }catch{}
+    };
+    const seedRoots:string[]=[];
+    if(hintPath)seedRoots.push(hintPath,dirname(hintPath));
+    seedRoots.push(this.initialCwd,dirname(this.initialCwd));
+    for(const r of this.store.value.recent)seedRoots.push(r,dirname(r));
+    for(const r of this.roots){
+      if(r==='/'){
+        try{
+          for(const d of await readdir('/',{withFileTypes:true})){
+            if(d.isDirectory()&&!d.name.startsWith('.')&&!skip.has(d.name))seedRoots.push(join('/',d.name));
+          }
+        }catch{}
+      }else seedRoots.push(r);
+    }
+    for(const r of seedRoots)await enqueue(r,0);
+    let visited=0;
+    while(queue.length&&visited<1600){
+      const next=queue.shift()!;
+      visited++;
+      await scoreDir(next.dir,next.depth);
+      if(next.depth>=4)continue;
+      try{
+        for(const d of await readdir(next.dir,{withFileTypes:true})){
+          if(!d.isDirectory()||d.name.startsWith('.')||skip.has(d.name))continue;
+          const child=join(next.dir,d.name);
+          if(d.name===target)await scoreDir(child,next.depth+1);
+          if(next.depth+1<4&&!queued.has(child)){queued.add(child);queue.push({dir:child,depth:next.depth+1});}
+        }
+      }catch{}
+    }
+    return scored.sort((a,b)=>b.score-a.score||a.depth-b.depth).slice(0,5).map(s=>s.path);
+  }
   resolveSessionDir(cwd:string){
     const settings=SettingsManager.create(cwd,this.agentDir,{projectTrusted:false});
     const configured=this.customSessionDir??process.env.PI_CODING_AGENT_SESSION_DIR??settings.getSessionDir();
