@@ -1,7 +1,7 @@
 import {createServer as createHttpServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {createServer as createHttpsServer} from 'node:https';
 import {readFileSync,existsSync,createReadStream,unlinkSync,statSync} from 'node:fs';
-import {realpath} from 'node:fs/promises';
+import {open,readdir,realpath} from 'node:fs/promises';
 import {homedir,hostname} from 'node:os';
 import {resolve,join,dirname,extname,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -17,11 +17,71 @@ import {Store} from './store.js';
 import {ApiError,assert,errorMessage} from './errors.js';
 
 export interface StartServerOptions { cwd?:string; agentDir?:string; stateDir?:string; roots?:string[]; sessionDir?:string; historyLocations?:string[]; extensions?:string[]; userResourceDirs?:string[]; host?:string; port?:number; token?:string; allowedOrigins?:string[]; tls?:{cert:string;key:string}; allowInsecure?:boolean; publicDir?:string }
+async function discoverSessionCwds(agentDir:string, extraDirs:string[]=[]):Promise<string[]>{
+  const dirs=new Set<string>(extraDirs.map(p=>resolve(p)));
+  const sessionsBase=join(agentDir,'sessions');
+  try{
+    for(const entry of await readdir(sessionsBase,{withFileTypes:true})){
+      if(entry.isDirectory())dirs.add(join(sessionsBase,entry.name));
+    }
+  }catch{}
+  const cwds:string[]=[];
+  for(const dir of dirs){
+    try{
+      const files=(await readdir(dir)).filter(f=>f.endsWith('.jsonl')).slice(0,1);
+      for(const file of files){
+        const fh=await open(join(dir,file),'r');
+        try{
+          const buf=Buffer.alloc(4096);
+          const {bytesRead}=await fh.read(buf,0,buf.length,0);
+          const firstLine=buf.toString('utf8',0,bytesRead).split('\n',1)[0]?.trim();
+          if(!firstLine)continue;
+          const header=JSON.parse(firstLine) as {type?:string;cwd?:string};
+          if(header.type==='session'&&typeof header.cwd==='string'&&header.cwd)cwds.push(header.cwd);
+        }finally{await fh.close();}
+      }
+    }catch{}
+  }
+  return cwds;
+}
+async function resolveDefaultRoots(cwd:string, agentDir:string, stateDir:string, homeDir:string, extraHistoryDirs:string[]=[]):Promise<string[]>{
+  const blockedParents=new Set(['/','/etc','/usr','/var','/bin','/sbin','/lib','/lib64','/proc','/sys','/dev','/boot','/root','/tmp','/home','/mnt','/media','/opt']);
+  const candidates:string[]=[homeDir,dirname(cwd),cwd];
+  const external:string[]=[];
+  try{
+    const prefs=JSON.parse(readFileSync(join(stateDir,'preferences.json'),'utf8')) as {recent?:unknown};
+    if(Array.isArray(prefs.recent))for(const p of prefs.recent)if(typeof p==='string'&&p)external.push(p);
+  }catch{}
+  external.push(...await discoverSessionCwds(agentDir,extraHistoryDirs));
+  for(const raw of external){
+    candidates.push(raw);
+    try{
+      const actual=await realpath(resolve(raw));
+      if(!inside(homeDir,actual)){
+        const parent1=dirname(actual);
+        const parent2=dirname(parent1);
+        if(!blockedParents.has(parent2))candidates.push(parent2);
+        else if(!blockedParents.has(parent1))candidates.push(parent1);
+      }
+    }catch{}
+  }
+  const resolved:string[]=[];
+  for(const raw of candidates){
+    try{
+      const actual=await realpath(resolve(raw));
+      if(!resolved.some(existing=>inside(existing,actual)))resolved.push(actual);
+    }catch{}
+  }
+  return resolved;
+}
 export async function startServer(options:StartServerOptions={}){
   const cwd=await realpath(resolve(options.cwd??process.cwd()));
+  const homeDir=await realpath(homedir()).catch(()=>homedir());
   const agentDir=resolve(options.agentDir??process.env.PI_CODING_AGENT_DIR??join(homedir(),'.pi','agent'));
   const stateDir=resolve(options.stateDir??join(process.env.XDG_STATE_HOME??join(homedir(),'.local','state'),'pi-webui'));
-  const roots=await Promise.all((options.roots??[homedir(),dirname(cwd)]).map(p=>realpath(resolve(p))));
+  const roots=options.roots
+    ? await Promise.all(options.roots.map(p=>realpath(resolve(p))))
+    : await resolveDefaultRoots(cwd,agentDir,stateDir,homeDir,[...(options.historyLocations??[]),...(options.sessionDir?[options.sessionDir]:[])]);
   const host=options.host??'127.0.0.1';
   const loopback=['127.0.0.1','::1','localhost'].includes(host);
   assert(loopback||options.tls||options.allowInsecure,'TLS_REQUIRED','Remote binding requires TLS, or explicit --allow-insecure for a private encrypted network.');
@@ -29,7 +89,8 @@ export async function startServer(options:StartServerOptions={}){
   const hostStore=new Store<HostNetworkConfig>(stateDir,'host.json',{host,port:options.port??4317,allowInsecure:Boolean(options.allowInsecure),allowedOrigins:[...(options.allowedOrigins??[])],...(options.tls?{tlsCert:options.tls.cert,tlsKey:options.tls.key}:{})});
   const liveAllowedOrigins=new Set(options.allowedOrigins??[]);
   const catalog=new Catalog(agentDir,[...new Set(roots)],cwd,stateDir,options.sessionDir,options.historyLocations);
-  await catalog.open(cwd);
+  if(cwd!==homeDir)await catalog.open(cwd);
+  else catalog.register(cwd);
   const resources=new Resources(catalog,options.userResourceDirs);
   const resolvedExtensions=options.extensions?.map(p=>resolve(p))??[];
   const configuration=new Configuration(catalog,resolvedExtensions);
@@ -109,7 +170,7 @@ export async function startServer(options:StartServerOptions={}){
             if(method==='DELETE'&&parts[2]){auth.revokeKey(parts[2]);for(const[s,id]of wsDevices)if(id==='key:'+parts[2])s.close(4001,'API key revoked');json(res,200,{});return;}
           }
         }
-        if(parts[0]==='host'&&!parts[1]&&method==='GET'){json(res,200,{protocolVersion:1,hostId:auth.hostId,name:hostname(),version:'0.1.0',piVersion:VERSION,initialCwd:cwd,agentDir,roots:catalog.roots,device,runtimes:runtimes.summaries(),historyLocations:[join(agentDir,'sessions'),...(options.historyLocations??[]),...(options.sessionDir?[options.sessionDir]:[])]});return;}
+        if(parts[0]==='host'&&!parts[1]&&method==='GET'){json(res,200,{protocolVersion:1,hostId:auth.hostId,name:hostname(),version:'0.1.0',piVersion:VERSION,initialCwd:cwd,homeDir,agentDir,roots:catalog.roots,device,runtimes:runtimes.summaries(),historyLocations:[join(agentDir,'sessions'),...(options.historyLocations??[]),...(options.sessionDir?[options.sessionDir]:[])]});return;}
         if(parts[0]==='preferences'){if(method==='POST'){auth.require(device,'operate');const input=await body(req);assert(input.settings&&typeof input.settings==='object'&&!Array.isArray(input.settings),'INVALID_ARGUMENT','Settings must be an object');catalog.savePreferences(input.settings as Record<string,unknown>);}json(res,200,{...catalog.preferences(),recent:await catalog.recent()});return;}
         if(parts[0]==='directories'&&method==='GET'){json(res,200,await catalog.browse(url.searchParams.get('path')??undefined));return;}
         if(parts[0]==='workspaces'){if(method==='POST'){const input=await body(req);json(res,200,await catalog.open(string(input.path,'directory')));}else json(res,200,await catalog.recent());return;}

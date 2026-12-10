@@ -1,7 +1,7 @@
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {existsSync,statSync,readFileSync} from 'node:fs';
-import {readdir,realpath,stat} from 'node:fs/promises';
+import {open as openFile,readdir,realpath,stat} from 'node:fs/promises';
 import {basename,dirname,join,resolve,relative,isAbsolute,sep} from 'node:path';
 import {promisify} from 'node:util';
 import {SessionManager,SettingsManager,ProjectTrustStore,hasTrustRequiringProjectResources,parseSessionEntries,CURRENT_SESSION_VERSION,sessionEntryToContextMessages} from '@earendil-works/pi-coding-agent';
@@ -38,9 +38,58 @@ export class Catalog {
     this.roots=roots.map(p=>resolve(p));this.historyLocations=historyLocations.map(p=>resolve(p));this.store=new Store(stateDir,'preferences.json',{recent:[],settings:{}});this.trustStore=new ProjectTrustStore(agentDir);
   }
   async checkPath(path:string){const actual=await realpath(resolve(path)).catch(()=>{throw new ApiError('WORKSPACE_UNAVAILABLE','Directory does not exist: '+path,404);});assert(this.roots.some(r=>inside(r,actual)),'WORKSPACE_ACCESS_DENIED','Choose a directory within an allowed host root.',403);return actual;}
+  register(path:string){
+    const cwd=resolve(path);const id=identity(cwd);
+    const ws:Workspace={id,cwd,name:basename(cwd)||cwd,sessionDir:this.resolveSessionDir(cwd),trusted:this.effectiveTrust(cwd),needsTrust:hasTrustRequiringProjectResources(cwd)};
+    this.workspaces.set(id,ws);return ws;
+  }
   async browse(path?:string):Promise<Directory>{
-    const current=await this.checkPath(path??this.initialCwd);const dirs=await readdir(current,{withFileTypes:true});
-    return{path:current,parent:this.roots.some(r=>inside(r,dirname(current)))&&dirname(current)!==current?dirname(current):null,directories:dirs.filter(d=>d.isDirectory()&&!d.name.startsWith('.')).sort((a,b)=>a.name.localeCompare(b.name)).map(d=>({name:d.name,path:join(current,d.name)})),roots:this.roots};
+    const current=await this.checkPath(path??this.initialCwd);const entries=await readdir(current,{withFileTypes:true});
+    const projectMarkers=['.git','.pi','AGENTS.md','package.json','pyproject.toml','Cargo.toml','go.mod','pom.xml','README.md','Makefile'];
+    const subdirs=entries.filter(d=>d.isDirectory()&&!d.name.startsWith('.')).sort((a,b)=>a.name.localeCompare(b.name));
+    const directories=await Promise.all(subdirs.map(async d=>{
+      const subPath=join(current,d.name);
+      let sessionCount=0;
+      try{const sdir=this.resolveSessionDir(subPath);if(existsSync(sdir))sessionCount=(await readdir(sdir)).filter(f=>f.endsWith('.jsonl')).length;}catch{}
+      const isProject=sessionCount>0||['.git','.pi','AGENTS.md','package.json','pyproject.toml','Cargo.toml','go.mod','pom.xml'].some(m=>existsSync(join(subPath,m)));
+      return{name:d.name,path:subPath,...(isProject?{isProject}:{}),...(sessionCount>0?{sessionCount}:{})};
+    }));
+    const files:( {name:string;size:number} )[]=[];
+    for(const f of entries.filter(d=>d.isFile()&&!['.DS_Store'].includes(d.name)).sort((a,b)=>a.name.localeCompare(b.name)).slice(0,50)){
+      try{const s=await stat(join(current,f.name));files.push({name:f.name,size:s.size});}catch{}
+    }
+    const markers=projectMarkers.filter(m=>existsSync(join(current,m)));
+    let sessionCount=0;let latestSessionAt:string|undefined;
+    try{
+      const sdir=this.resolveSessionDir(current);
+      if(existsSync(sdir)){
+        const sessions=await SessionManager.list(current,sdir);
+        sessionCount=sessions.length;
+        for(const s of sessions){const iso=s.modified.toISOString();if(!latestSessionAt||iso>latestSessionAt)latestSessionAt=iso;}
+      }
+    }catch{}
+    let readmeSnippet:string|undefined;
+    for(const docName of ['README.md','readme.md','AGENTS.md']){
+      const docPath=join(current,docName);
+      if(!existsSync(docPath))continue;
+      try{
+        const fh=await openFile(docPath,'r');
+        try{
+          const buf=Buffer.alloc(1024);
+          const {bytesRead}=await fh.read(buf,0,buf.length,0);
+          const text=buf.toString('utf8',0,bytesRead).trim();
+          if(text){readmeSnippet=text.length>=1024?text.slice(0,900)+'…':text;break;}
+        }finally{await fh.close();}
+      }catch{}
+    }
+    return{
+      path:current,
+      parent:this.roots.some(r=>inside(r,dirname(current)))&&dirname(current)!==current?dirname(current):null,
+      directories,
+      files,
+      roots:this.roots,
+      preview:{sessionCount,latestSessionAt,isGitRepo:existsSync(join(current,'.git')),hasPiConfig:existsSync(join(current,'.pi'))||existsSync(join(current,'AGENTS.md')),markers,readmeSnippet},
+    };
   }
   resolveSessionDir(cwd:string){
     const settings=SettingsManager.create(cwd,this.agentDir,{projectTrusted:false});
@@ -61,7 +110,27 @@ export class Catalog {
     const id=identity(cwd);const ws:Workspace={id,cwd,name:basename(cwd)||cwd,sessionDir:this.resolveSessionDir(cwd),trusted:this.effectiveTrust(cwd),needsTrust:hasTrustRequiringProjectResources(cwd)};
     this.workspaces.set(id,ws);this.store.value.recent=[cwd,...this.store.value.recent.filter(p=>p!==cwd)].slice(0,30);this.store.save();return ws;
   }
-  async recent(){const result:Workspace[]=[];for(const cwd of this.store.value.recent){try{const actual=await this.checkPath(cwd);const ws={id:identity(cwd),cwd,name:basename(cwd)||cwd,sessionDir:this.resolveSessionDir(cwd),trusted:this.effectiveTrust(cwd),needsTrust:hasTrustRequiringProjectResources(cwd)};this.workspaces.set(ws.id,ws);if(actual)result.push(ws);}catch{}}return result;}
+  async recent(){
+    const result:Workspace[]=[];const seen=new Set<string>();
+    const add=async(rawPath:string)=>{
+      try{
+        const cwd=await this.checkPath(rawPath);
+        if(seen.has(cwd))return;
+        seen.add(cwd);
+        const ws:Workspace={id:identity(cwd),cwd,name:basename(cwd)||cwd,sessionDir:this.resolveSessionDir(cwd),trusted:this.effectiveTrust(cwd),needsTrust:hasTrustRequiringProjectResources(cwd)};
+        this.workspaces.set(ws.id,ws);result.push(ws);
+      }catch{}
+    };
+    for(const cwd of this.store.value.recent)await add(cwd);
+    try{
+      const sessions=await this.list();
+      for(const s of sessions){
+        if(result.length>=30)break;
+        if(s.cwd)await add(s.cwd);
+      }
+    }catch{}
+    return result;
+  }
   getWorkspace(id:string){const ws=this.workspaces.get(id);assert(ws,'WORKSPACE_UNAVAILABLE','Open a workspace first.',404);return ws;}
   reference(path:string){const ref=identity(resolve(path));this.refs.set(ref,resolve(path));return ref;}
   getPath(ref:string){const path=this.refs.get(ref);assert(path,'SESSION_NOT_FOUND','Session not found. Refresh the history list.',404);return path;}

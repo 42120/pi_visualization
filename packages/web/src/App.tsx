@@ -77,7 +77,7 @@ export default function App() {
   const [authMethods, setAuthMethods] = useState<AuthMethodsInfo>({ connectionKeyEnabled: true, passwordEnabled: false, totpRequiredForPassword: false });
   const [loginMode, setLoginMode] = useState<'key' | 'password'>('key'); const [passwordInput, setPasswordInput] = useState(''); const [totpInput, setTotpInput] = useState('');
   const [authSecurity, setAuthSecurity] = useState<AuthSecurityInfo>(); const [hostNetwork, setHostNetwork] = useState<HostNetworkStatus>();
-  const [workspace, setWorkspace] = useState<Workspace>(); const [recent, setRecent] = useState<Workspace[]>([]); const [sessions, setSessions] = useState<SessionInfo[]>([]); const [search, setSearch] = useState(''); const [allHistory, setAllHistory] = useState(false);
+  const [workspace, setWorkspace] = useState<Workspace>(); const [recent, setRecent] = useState<Workspace[]>([]); const [sessions, setSessions] = useState<SessionInfo[]>([]); const [search, setSearch] = useState(''); const [allHistory, setAllHistory] = useState(true);
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot>(); const [preview, setPreview] = useState<SessionPreview>(); const [connected, setConnected] = useState(true); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [workspaceNotices, setWorkspaceNotices] = useState<Array<{ id: string; title: string; message: string; type?: string; at: number }>>([]); const [expandedNotice, setExpandedNotice] = useState<{ title: string; message: string }>();
   const [behavior, setBehavior] = useState<'steer' | 'followUp'>('steer');
   const [surface, setSurface] = useState<Surface>(() => {const value = new URLSearchParams(location.search).get('view'); return ['chat','projects','customize','activity','settings'].includes(value??'') ? value as Surface : 'chat';});
@@ -85,7 +85,7 @@ export default function App() {
   const [configuration, setConfiguration] = useState<ConfigurationInfo>(); const [startupModel, setStartupModel] = useState(''); const [startupThinking, setStartupThinking] = useState(''); const [composerSkills,setComposerSkills] = useState<ManagedResource[]>([]);
   const [runtimeProviders,setRuntimeProviders] = useState<AuthProvider[]>([]);
   const [renaming,setRenaming] = useState<SessionInfo>(); const [renameText,setRenameText] = useState(''); const [undo,setUndo] = useState<()=>void>(); const [scrolledUp,setScrolledUp] = useState(false); const [dropActive,setDropActive] = useState(false); const [composerMenu,setComposerMenu] = useState(false); const [skillPickerOpen,setSkillPickerOpen] = useState(false); const [suggestionIndex,setSuggestionIndex] = useState(0); const [bashOutput,setBashOutput] = useState('');
-  const [sidebarOpen, setSidebarOpen] = useState(false); const [panel, setPanel] = useState<'files' | 'tasks' | 'tree' | null>(() => {const value = new URLSearchParams(location.search).get('panel'); return ['files','tasks','tree'].includes(value??'') ? value as 'files' | 'tasks' | 'tree' : null;}); const [modal, setModal] = useState<'folder' | 'devices' | 'trust' | null>(null); const [resourceDirty, setResourceDirty] = useState(false); const [directory, setDirectory] = useState<Directory>(); const [directoryInput, setDirectoryInput] = useState(''); const [folderFilter, setFolderFilter] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(false); const [panel, setPanel] = useState<'files' | 'tasks' | 'tree' | null>(() => {const value = new URLSearchParams(location.search).get('panel'); return ['files','tasks','tree'].includes(value??'') ? value as 'files' | 'tasks' | 'tree' : null;}); const [modal, setModal] = useState<'folder' | 'devices' | 'trust' | null>(null); const [resourceDirty, setResourceDirty] = useState(false); const [directory, setDirectory] = useState<Directory>(); const [folderPreview, setFolderPreview] = useState<Directory>(); const [folderPreviewLoading, setFolderPreviewLoading] = useState(false); const [folderManualOpen, setFolderManualOpen] = useState(false); const [directoryInput, setDirectoryInput] = useState(''); const [folderFilter, setFolderFilter] = useState('');
   const [trustAction, setTrustAction] = useState<{ workspace: Workspace; sessionRef?: string }>(); const [files, setFiles] = useState<FilePage>(); const [filesLoading, setFilesLoading] = useState(false); const [filesTab, setFilesTab] = useState<'browse' | 'diff'>('browse'); const [workspaceDiff, setWorkspaceDiff] = useState<WorkspaceDiff>(); const [diffLoading, setDiffLoading] = useState(false); const [file, setFile] = useState<FileContent>(); const [fileLoading, setFileLoading] = useState(false); const [fileDiff, setFileDiff] = useState<DiffEntry>(); const [filePreviewMode, setFilePreviewMode] = useState<PreviewMode>(); const [fileDiffLoading, setFileDiffLoading] = useState(false); const [fileModalOpen, setFileModalOpen] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false); const [configLoading, setConfigLoading] = useState(false); const [resourceRefreshKey, setResourceRefreshKey] = useState(0);
   const [resourceClosePrompt, setResourceClosePrompt] = useState(false);
@@ -158,26 +158,37 @@ export default function App() {
     let ws: Workspace;
     try { ws = await client.workspaces.open(desired.workspace || info.initialCwd); }
     catch { ws = await client.workspaces.open(info.initialCwd); }
-    setWorkspace(ws); setRecent(await client.workspaces.recent());
-    const list = await client.sessions.list(ws.id); setSessions(list); setAllSessions(list);
+    const [recentList, all] = await Promise.all([client.workspaces.recent(), client.sessions.list()]);
+    const hasHomeOrEmptyStart = !desired.workspace && !desired.session && !info.runtimes.some(r => r.cwd === ws.cwd && r.status !== 'error') && ((info.homeDir && ws.cwd === info.homeDir) || !all.some(s => s.cwd === ws.cwd));
+    if (hasHomeOrEmptyStart) {
+      const preferred = all.find(s => !info.homeDir || s.cwd !== info.homeDir)?.cwd ?? recentList.find(w => !info.homeDir || w.cwd !== info.homeDir)?.cwd ?? all[0]?.cwd;
+      if (preferred && preferred !== ws.cwd) {
+        try { ws = await client.workspaces.open(preferred); } catch {}
+      }
+    }
+    setWorkspace(ws); setRecent(recentList.some(w => w.id === ws.id) ? recentList : [ws, ...recentList]);
+    setAllSessions(all);
+    setSessions(liveRef.current.allHistory ? all : all.filter(session => session.cwd === ws.cwd));
     // A listed history entry is the normal restore path. A freshly created
     // session may not be listed yet, so also match live runtimes by native ID.
-    const listed = desired.session ? list.find(session => session.id === desired.session) : undefined;
+    const listed = desired.session ? all.find(session => session.id === desired.session) : undefined;
     if (listed) {
+      const targetWs = listed.cwd === ws.cwd ? ws : await client.workspaces.open(listed.cwd);
+      if (targetWs.cwd !== ws.cwd) { setWorkspace(targetWs); setRecent(await client.workspaces.recent()); }
       if (listed.runtimeId) setSnapshot(await client.sessions.snapshot(listed.runtimeId));
       else {
         setPreview(await client.sessions.preview(listed.ref));
         const canOp = Boolean(info.device.scopes.includes('operate') || info.device.scopes.includes('admin'));
-        if (canOp && (!ws.needsTrust || ws.trusted !== null)) void openRuntime(ws, listed.ref, undefined, canOp);
+        if (canOp && (!targetWs.needsTrust || targetWs.trusted !== null)) void openRuntime(targetWs, listed.ref, undefined, canOp);
       }
-      setUrlState(ws.cwd, listed.id);
+      setUrlState(targetWs.cwd, listed.id);
       return;
     }
     const live = desired.session ? info.runtimes.find(runtime => runtime.sessionId === desired.session) : undefined;
     if (live) {
       const liveWorkspace = live.cwd === ws.cwd ? ws : await client.workspaces.open(live.cwd);
       setWorkspace(liveWorkspace);
-      if (liveWorkspace.cwd !== ws.cwd) { setSessions(await client.sessions.list(liveWorkspace.id)); setRecent(await client.workspaces.recent()); }
+      if (liveWorkspace.cwd !== ws.cwd) { if (!liveRef.current.allHistory) setSessions(await client.sessions.list(liveWorkspace.id)); setRecent(await client.workspaces.recent()); }
       setSnapshot(await client.sessions.snapshot(live.id));
       setUrlState(liveWorkspace.cwd, desired.session);
       return;
@@ -439,7 +450,36 @@ export default function App() {
   async function organize(ref:string,action:'pin'|'archive'){const before={pinnedSessions:preferences.pinnedSessions,archivedSessions:preferences.archivedSessions};if(await savePreferences(organizeSession(preferences,ref,action))){setNotice(action==='pin'?(preferences.pinnedSessions.includes(ref)?'已取消置顶':'会话已置顶'):(preferences.archivedSessions.includes(ref)?'会话已恢复':'会话已归档，原生历史仍保留。'));setUndo(()=>()=>{void savePreferences(before);setNotice('已撤销');setUndo(undefined);});}}
   async function renameSession(){if(!renaming)return;setBusy(true);try{const changed=await client.sessions.rename(renaming.ref,renameText,renaming.modified);setPreview(previous=>previous?.session.ref===changed.ref?{...previous,session:changed}:previous);setRenaming(undefined);setNotice('会话名称已保存到原生历史。');void refreshSessions();loadAllSessions();}catch(e){fail(e);}finally{setBusy(false);}}
   async function chooseWorkspace(path: string) {navigate('chat',()=>{const epoch=++chatEpoch.current;void(async()=>{try { const ws = await client.workspaces.open(path);if(epoch!==chatEpoch.current)return;setWorkspace(ws); setRecent(await client.workspaces.recent()); setPreview(undefined); setSnapshot(undefined);setStartupModel('');setStartupThinking(''); setUrlState(ws.cwd); setModal(null); setSidebarOpen(false); setPanel(null); setFile(undefined); setFileModalOpen(false); setWorkspaceNotices([]); setError(''); } catch (e) { fail(e); }})();});}
-  async function browse(path?: string) { try { const next = await client.workspaces.browse(path); setDirectory(next); setDirectoryInput(next.path); setFolderFilter(''); setModal('folder'); } catch (e) { fail(e); } }
+  async function browse(path?: string) {
+    setFolderPreviewLoading(true);
+    try {
+      const next = await client.workspaces.browse(path);
+      setDirectory(next);
+      setFolderPreview(next);
+      setDirectoryInput(next.path);
+      if (modal !== 'folder') { setFolderFilter(''); setFolderManualOpen(false); }
+      setModal('folder');
+    } catch (e) { fail(e); } finally { setFolderPreviewLoading(false); }
+  }
+  async function previewFolder(path: string) {
+    if (folderPreview?.path === path) return;
+    setFolderPreviewLoading(true);
+    try {
+      const next = await client.workspaces.browse(path);
+      setFolderPreview(next);
+    } catch {} finally { setFolderPreviewLoading(false); }
+  }
+  const pathCrumbs = (dirPath: string, roots: string[]) => {
+    const parts = dirPath.split('/').filter(Boolean);
+    const isInsideRoots = (p: string) => roots.some(r => p === r || p.startsWith(r === '/' ? '/' : r + '/'));
+    const out: { label: string; path: string; clickable: boolean }[] = [{ label: '/', path: '/', clickable: isInsideRoots('/') }];
+    let acc = '';
+    for (const part of parts) {
+      acc += '/' + part;
+      out.push({ label: part, path: acc, clickable: isInsideRoots(acc) });
+    }
+    return out;
+  };
   async function openRuntime(ws = workspace, sessionRef?: string, trust?: boolean, allowOperate = can('operate')) {
     if (!ws || !allowOperate) return;
     if (trust === undefined && ws.needsTrust && ws.trusted === null) { setTrustAction({ workspace: ws, sessionRef }); setModal('trust'); return; }
@@ -602,7 +642,7 @@ export default function App() {
       {surface==='settings'&&workspace&&<SettingsPage host={host} workspace={workspace} config={settingsConfiguration} snapshot={snapshot} preferences={preferences} models={modelCatalog} sessions={allSessions} tab={settingsTab} onTab={tab=>{setSettingsTab(tab);if(tab==='archive')loadAllSessions();}} canOperate={can('operate')} canAdmin={can('admin')} refreshing={configLoading} authSecurity={authSecurity} hostNetwork={hostNetwork} onSetPassword={async(next,curr)=>{try{const s=await client.devices.setPassword(next,curr);setAuthSecurity(s);setAuthMethods(prev=>({...prev,passwordEnabled:s.passwordEnabled}));setNotice(next?'登录密码已更新。':'登录密码已清除。');}catch(e){fail(e);throw e;}}} onSetupTotp={async()=>{try{return await client.devices.setupTotp();}catch(e){fail(e);throw e;}}} onVerifyTotp={async code=>{try{const s=await client.devices.verifyTotp(code);setAuthSecurity(s);setAuthMethods(prev=>({...prev,totpRequiredForPassword:s.totpEnabled}));setNotice('TOTP 两步验证已启用。');}catch(e){fail(e);throw e;}}} onDisableTotp={async()=>{try{const s=await client.devices.disableTotp();setAuthSecurity(s);setAuthMethods(prev=>({...prev,totpRequiredForPassword:s.totpEnabled}));setNotice('TOTP 两步验证已停用。');}catch(e){fail(e);throw e;}}} onCreateKey={async(name,scopes)=>{try{const created=await client.devices.createKey(name,scopes);setAuthSecurity(await client.devices.security());setNotice('API Key 已签发（明文仅展示一次）。');return created;}catch(e){fail(e);throw e;}}} onRevokeKey={async id=>{try{await client.devices.revokeKey(id);setAuthSecurity(await client.devices.security());setNotice('API Key 已撤销。');}catch(e){fail(e);}}} onSaveHostNetwork={async patch=>{try{const next=await client.host.saveNetwork(patch as Partial<HostNetworkConfig>);setHostNetwork(next);setNotice(next.restartRequired?'监听配置已保存至 host.json，重启主机服务后按新地址生效。':'Host 监听配置已保存并应用。');}catch(e){fail(e);throw e;}}} onPreferences={patch=>void savePreferences(patch)} onDefault={async(model,thinking)=>{await saveConfig({model,thinking});}} onSaveConfig={saveConfig} onToggleExtension={async(path,enabled)=>{try{setConfiguration(await client.configuration.setExtensionEnabled(workspace.id,path,enabled));setNotice(enabled?'插件已启用，重载或新开会话后生效。':'插件已停用，重载或新开会话后生效。');}catch(e){fail(e);throw e;}}} onStartRuntime={!snapshot&&can('operate')?()=>{void openRuntime(workspace);}:undefined} onKey={async(provider,key)=>{try{if(snapshot&&snapshot.status!=='starting')await client.auth.setKey(snapshot.id,provider,key);else await client.configuration.setKey(workspace.id,provider,key);await refreshConfiguration();setNotice('认证已通过原生 Pi 服务保存。');}catch(e){fail(e);throw e;}}} onOAuth={provider=>{if(snapshot&&snapshot.status!=='starting')void client.auth.login(snapshot.id,provider).catch(fail);else{pendingOAuth.current=provider;if(!snapshot)void openRuntime();}}} onRefresh={()=>void refreshConfiguration().catch(fail)} onModel={model=>{selectModel(model);navigate('chat');}} onCommand={action=>{if(action==='release'&&snapshot)void releaseRuntime(snapshot.id);else void command(action);}} onExport={snapshot?exportSessionHtml:undefined} onDevices={()=>setModal('devices')} onCustomize={()=>navigate('customize')} onRestore={ref=>void organize(ref,'archive')} onSession={session=>void inspectSession(session)}/>}
       {surface==='chat'&&<div className={`conversation-column ${!messages.length && snapshot?.status !== 'starting' && !snapshot?.streaming ? 'is-empty' : ''}`}><div className="conversation-scroll" ref={scroll} onScroll={() => { const el = scroll.current; if (!el || programmaticScroll.current) return; const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140; stick.current = nearBottom; setScrolledUp(!nearBottom); }}>
         {messages.length > 0 && snapshot?.status === 'starting' && <div className="runtime-boot-banner" role="status"><span className="spinner tiny" /><span>正在唤醒 Pi 运行时并加载扩展与工具…</span></div>}
-        {messages.length ? <Transcript messages={messages} streaming={snapshot?.streaming} canAct={canAct} sessionKey={activeSessionKey} workspaceId={workspace?.id} scrollContainerRef={scroll} stickRef={stick} programmaticScrollRef={programmaticScroll} resolveFiles={resolveTranscriptFiles} onOpenFile={openResolvedFile} onPreviewDataImage={previewDataImage} onRegenerate={entryId => void command('regenerate', {entryId})} onEdit={(entryId, text) => void command('edit', {entryId, text})} onFork={entryId => void command('fork', {entryId, position: 'at'})} /> : snapshot?.status === 'starting' ? <div className="runtime-loading"><div className="spinner" /><h2>正在准备会话</h2><p>读取 Pi 配置、加载扩展和项目资源…</p></div> : <section className="welcome shell-welcome"><div className="welcome-symbol">π</div><span className="welcome-eyebrow">你的项目，随时继续</span><h1>从这里，开始下一步。</h1><p>提一个问题，或把想完成的工作交给 Pi。</p><div className="welcome-project-bar"><button className="welcome-project" title={workspace?.cwd} onClick={() => void browse(workspace?.cwd)}><Icon name="folder" size={14} /><span>{workspace?.name}</span><Icon name="down" size={12} /></button>{recent.filter(item => item.id !== workspace?.id).slice(0, 3).map(item => <button key={item.id} className="welcome-recent-chip" title={item.cwd} onClick={() => void chooseWorkspace(item.cwd)}><Icon name="folder" size={12} /><span>{item.name}</span></button>)}</div></section>}
+        {messages.length ? <Transcript messages={messages} streaming={snapshot?.streaming} canAct={canAct} sessionKey={activeSessionKey} workspaceId={workspace?.id} scrollContainerRef={scroll} stickRef={stick} programmaticScrollRef={programmaticScroll} resolveFiles={resolveTranscriptFiles} onOpenFile={openResolvedFile} onPreviewDataImage={previewDataImage} onRegenerate={entryId => void command('regenerate', {entryId})} onEdit={(entryId, text) => void command('edit', {entryId, text})} onFork={entryId => void command('fork', {entryId, position: 'at'})} /> : snapshot?.status === 'starting' ? <div className="runtime-loading"><div className="spinner" /><h2>正在准备会话</h2><p>读取 Pi 配置、加载扩展和项目资源…</p></div> : <section className="welcome shell-welcome"><div className="welcome-symbol">π</div><span className="welcome-eyebrow">你的项目，随时继续</span><h1>从这里，开始下一步。</h1><p>默认已定位到已有项目，可随时切换项目或浏览选择新目录。</p><div className="welcome-project-bar">{recent.length > 0 ? <label className="welcome-project-select-wrap" title={workspace?.cwd}><Icon name="folder" size={14} /><span>项目</span><select aria-label="选择已有项目" value={workspace?.cwd ?? ''} onChange={e => { if (e.target.value) void chooseWorkspace(e.target.value); }}>{recent.map(item => <option key={item.id} value={item.cwd}>{item.name}{item.cwd === host.homeDir ? '（主目录）' : ''}</option>)}</select></label> : <button className="welcome-project" title={workspace?.cwd} onClick={() => void browse(workspace?.cwd)}><Icon name="folder" size={14} /><span>{workspace?.name}</span><Icon name="down" size={12} /></button>}<button className="welcome-project" title="浏览目录并预览项目内容" onClick={() => void browse(workspace?.cwd)}><Icon name="plus" size={13} /><span>选择目录…</span></button>{recent.filter(item => item.id !== workspace?.id && item.cwd !== host.homeDir).slice(0, 3).map(item => <button key={item.id} className="welcome-recent-chip" title={item.cwd} onClick={() => void chooseWorkspace(item.cwd)}><Icon name="folder" size={12} /><span>{item.name}</span></button>)}</div></section>}
         {snapshot?.streaming && <div className="working-line"><span className="working-dots"><i /><i /><i /></span><span>{snapshot.isRetrying ? '模型请求退避重试中…' : snapshot.isCompacting ? '正在压缩上下文…' : snapshot.statuses.working ? strip(snapshot.statuses.working) : 'Pi 正在工作'}</span>{snapshot.isRetrying && <button type="button" onClick={() => void command('abortRetry')}><Icon name="stop" size={12} />中止重试</button>}<button onClick={() => void command('abort')}><Icon name="stop" size={12} />停止</button></div>}
         {snapshot?.bashRunning && <div className="working-line bash-working-line"><span className="working-dots"><i /><i /><i /></span><span>{bashOutput ? bashOutput.split('\n').at(-1) || '正在执行本地命令…' : '正在执行本地命令…'}</span><button onClick={() => void command('abortBash')}><Icon name="stop" size={12} />中止 Bash</button></div>}
         {inlineInteractions.map(item => <InteractionCard key={item.id} item={item} respond={value => { void client.interactions.respond(snapshot!.id, item.id, value).catch(fail); }} />)}
@@ -676,7 +716,86 @@ export default function App() {
     {renaming&&<Modal title="重命名会话" onClose={()=>setRenaming(undefined)}><form className="rename-session-form" onSubmit={e=>{e.preventDefault();void renameSession();}}><label>会话名称<input data-autofocus aria-label="会话名称" maxLength={200} value={renameText} onChange={e=>setRenameText(e.target.value)} required/></label><p>名称与 CLI 共用，会保存在原生会话历史中。</p><footer><button type="button" className="secondary" onClick={()=>setRenaming(undefined)}>取消</button><button className="primary" disabled={busy||!renameText.trim()}>{busy?'保存中…':'保存名称'}</button></footer></form></Modal>}
     {surface==='customize'&&resourceClosePrompt&&<UnsavedChangesDialog onKeep={()=>{pendingNavigation.current=undefined;setResourceClosePrompt(false);}} onDiscard={()=>{const go=pendingNavigation.current;pendingNavigation.current=undefined;setResourceClosePrompt(false);go?.();}}/>}
     {surface!=='chat'&&snapshot&&snapshot.interactions.length>0&&<Modal title="Pi 需要你的输入" onClose={()=>navigate('chat')}><div className="global-interactions">{snapshot.interactions.map(item=><InteractionCard key={item.id} item={item} respond={value=>{void client.interactions.respond(snapshot.id,item.id,value).catch(fail);}} sendKey={item.kind==='custom'?key=>{void client.interactions.sendKey(snapshot.id,item.id,key).catch(fail);}:undefined}/>)}</div></Modal>}
-    {modal === 'folder'  && <Modal title="打开主机上的文件夹" onClose={() => setModal(null)}><p className="modal-description">工作目录位于 {host.name}。选定后会显示对应的 CLI 与 WebUI 历史。</p>{recent.length > 0 && <section className="folder-recent-section"><div className="folder-recent-head"><span>快速切换最近项目</span>{recent.length > 3 && <input aria-label="筛选最近项目" placeholder="筛选项目…" value={folderFilter} onChange={e => setFolderFilter(e.target.value)} />}</div><div className="folder-recent-list">{recent.filter(item => !folderFilter || (item.name + ' ' + item.cwd).toLowerCase().includes(folderFilter.toLowerCase())).slice(0, 8).map(item => <button key={item.id} type="button" className={'folder-recent-item ' + (item.id === workspace?.id ? 'current' : '')} onClick={() => void chooseWorkspace(item.cwd)}><Icon name="folder" size={14} /><div><strong>{item.name}</strong><code>{item.cwd}</code></div>{item.id === workspace?.id ? <small>当前</small> : <Icon name="arrowRight" size={13} />}</button>)}</div></section>}<form className="path-form" onSubmit={e => { e.preventDefault(); void browse(directoryInput); }}><input aria-label="主机目录路径" value={directoryInput} onChange={e => setDirectoryInput(e.target.value)} /><button className="secondary">前往</button></form><div className="root-chips">{host.roots.map(root => <button key={root} onClick={() => void browse(root)}><Icon name="folder" size={12} />{root}</button>)}</div><div className="directory-picker">{directory?.parent && <button onClick={() => void browse(directory.parent!)}><Icon name="arrow" size={15} />上一级目录</button>}{directory?.directories.map(dir => <button key={dir.path} onClick={() => void browse(dir.path)}><Icon name="folder" size={16} />{dir.name}<Icon name="chevron" size={13} /></button>)}{directory?.directories.length === 0 && <p className="empty-detail">没有子文件夹</p>}</div><footer className="modal-footer"><code>{directory?.path}</code><button className="primary" onClick={() => directory && void chooseWorkspace(directory.path)}>打开此文件夹<Icon name="arrowRight" size={15} /></button></footer></Modal>}
+    {modal === 'folder' && <Modal title="选择项目目录" wide className="folder-browser-modal" onClose={() => setModal(null)}>
+      <div className="folder-browser-top">
+        <div className="folder-breadcrumbs" aria-label="目录面包屑">
+          {directory && pathCrumbs(directory.path, directory.roots).map((crumb, idx, arr) => (
+            <span key={crumb.path} className="folder-crumb-item">
+              {idx > 0 && <span className="folder-crumb-sep">/</span>}
+              {crumb.clickable ? <button type="button" className={idx === arr.length - 1 ? 'current' : ''} onClick={() => void browse(crumb.path)}>{crumb.label}</button> : <span className="disabled">{crumb.label}</span>}
+            </span>
+          ))}
+        </div>
+        <button type="button" className="secondary small" onClick={() => setFolderManualOpen(v => !v)}>{folderManualOpen ? '收起路径输入' : '输入路径'}</button>
+      </div>
+      {folderManualOpen && <form className="path-form" onSubmit={e => { e.preventDefault(); void browse(directoryInput); }}><input aria-label="主机目录路径" value={directoryInput} onChange={e => setDirectoryInput(e.target.value)} placeholder="输入主机路径后前往…" /><button className="secondary">前往</button></form>}
+      <div className="root-chips">{host.roots.map(root => <button key={root} className={directory?.path === root ? 'active' : ''} onClick={() => void browse(root)}><Icon name="folder" size={12} />{root === host.homeDir ? `主目录 (${folderName(root)})` : root}</button>)}</div>
+      <div className="folder-browser-panes">
+        <div className="folder-tree-pane">
+          <div className="folder-pane-search"><Icon name="search" size={14} /><input aria-label="筛选目录或已有项目" placeholder="筛选子目录或已有项目…" value={folderFilter} onChange={e => setFolderFilter(e.target.value)} /></div>
+          {recent.length > 0 && <details className="folder-recent-section" open={!folderFilter || recent.some(item => (item.name + ' ' + item.cwd).toLowerCase().includes(folderFilter.toLowerCase()))}>
+            <summary className="folder-recent-head"><span>已有项目（{recent.length}）</span><small>单击预览 · 双击打开</small></summary>
+            <div className="folder-recent-list">{recent.filter(item => !folderFilter || (item.name + ' ' + item.cwd).toLowerCase().includes(folderFilter.toLowerCase())).slice(0, 12).map(item => <button key={item.id} type="button" className={`folder-recent-item ${folderPreview?.path === item.cwd ? 'selected' : ''} ${item.id === workspace?.id ? 'current' : ''}`} onClick={() => { void previewFolder(item.cwd); }} onDoubleClick={() => void chooseWorkspace(item.cwd)}><Icon name="folder" size={14} /><div><strong>{item.name}</strong><code>{item.cwd}</code></div>{item.id === workspace?.id && <small>当前</small>}</button>)}</div>
+          </details>}
+          <div className="directory-picker">
+            {directory?.parent && <button type="button" className="dir-up-row" onClick={() => void browse(directory.parent!)}><Icon name="arrow" size={15} /><span>返回上一级</span><small>{folderName(directory.parent)}</small></button>}
+            {directory?.directories.filter(dir => !folderFilter || dir.name.toLowerCase().includes(folderFilter.toLowerCase())).map(dir => {
+              const selected = folderPreview?.path === dir.path;
+              return <div key={dir.path} className={`dir-row ${selected ? 'selected' : ''}`}>
+                <button type="button" className="dir-row-select" onClick={() => void previewFolder(dir.path)} onDoubleClick={() => void browse(dir.path)} title="单击预览目录，双击进入目录">
+                  <Icon name="folder" size={15} />
+                  <span>{dir.name}</span>
+                  {dir.sessionCount ? <small className="dir-badge has-sessions">{dir.sessionCount} 会话</small> : dir.isProject ? <small className="dir-badge">项目</small> : null}
+                </button>
+                <button type="button" className="dir-row-enter" title={`进入 ${dir.name}`} aria-label={`进入 ${dir.name}`} onClick={() => void browse(dir.path)}><Icon name="chevron" size={14} /></button>
+              </div>;
+            })}
+            {directory?.directories.length === 0 && <p className="empty-detail">此目录下没有子文件夹</p>}
+            {Boolean(directory?.files?.length) && <div className="dir-files-section"><span>当前目录文件（{directory!.files!.length}）</span>{directory!.files!.slice(0, 15).map(f => <div key={f.name} className="dir-file-item"><Icon name="file" size={13} /><span>{f.name}</span><small>{human(f.size)}</small></div>)}</div>}
+          </div>
+        </div>
+        <aside className="folder-preview-pane" aria-label="目录内容预览">
+          {(() => {
+            const target = folderPreview ?? directory;
+            if (!target) return <div className="empty-detail"><div className="spinner" /><p>读取目录信息…</p></div>;
+            const meta = target.preview;
+            return <>
+              <div className="folder-preview-head">
+                <div>
+                  <span className="eyebrow">目录预览</span>
+                  <h3>{folderName(target.path)}</h3>
+                  <code>{target.path}</code>
+                </div>
+                {folderPreviewLoading && <span className="spinner tiny" />}
+              </div>
+              <div className="folder-preview-badges">
+                {meta?.sessionCount ? <span className="fp-badge is-blue">{meta.sessionCount} 个 Pi 历史会话</span> : <span className="fp-badge">新目录（暂无会话）</span>}
+                {meta?.isGitRepo && <span className="fp-badge is-green">Git 仓库</span>}
+                {meta?.hasPiConfig && <span className="fp-badge is-amber">含 Pi 配置 / 指令</span>}
+              </div>
+              {Boolean(meta?.markers.length) && <div className="folder-preview-markers">{meta!.markers.map(m => <code key={m}>{m}</code>)}</div>}
+              {meta?.latestSessionAt && <p className="folder-preview-meta-line">最近对话：{new Date(meta.latestSessionAt).toLocaleString()}</p>}
+              <div className="folder-preview-contents">
+                <div className="folder-preview-col">
+                  <strong>子目录（{target.directories.length}）</strong>
+                  {target.directories.length ? <ul>{target.directories.slice(0, 18).map(d => <li key={d.path}><button type="button" onClick={() => void browse(d.path)}><Icon name="folder" size={12} /><span>{d.name}</span></button></li>)}</ul> : <p className="muted">无子目录</p>}
+                </div>
+                <div className="folder-preview-col">
+                  <strong>文件（{target.files?.length ?? 0}）</strong>
+                  {target.files?.length ? <ul>{target.files.slice(0, 18).map(f => <li key={f.name}><Icon name="file" size={12} /><span>{f.name}</span><small>{human(f.size)}</small></li>)}</ul> : <p className="muted">无顶层文件</p>}
+                </div>
+              </div>
+              {meta?.readmeSnippet && <div className="folder-preview-readme"><strong>文档摘要</strong><pre>{meta.readmeSnippet}</pre></div>}
+              <div className="folder-preview-actions">
+                <button type="button" className="secondary small" onClick={() => void browse(target.path)} disabled={directory?.path === target.path}>进入此目录</button>
+                <button type="button" className="primary small" onClick={() => void chooseWorkspace(target.path)}>打开此目录为项目<Icon name="arrowRight" size={14} /></button>
+              </div>
+            </>;
+          })()}
+        </aside>
+      </div>
+      <footer className="modal-footer"><code>{(folderPreview ?? directory)?.path}</code><button className="primary" onClick={() => { const chosen = folderPreview ?? directory; if (chosen) void chooseWorkspace(chosen.path); }}>打开选中目录<Icon name="arrowRight" size={15} /></button></footer>
+    </Modal>}
     {modal === 'trust' && trustAction && <Modal title="加载项目配置与扩展" onClose={() => { pendingSend.current = undefined;pendingOAuth.current=undefined; setModal(null); }}><p className="modal-description">此项目包含 Pi 配置或可执行扩展。选择加载范围后，Pi 会在对应目录创建运行时。</p><code className="path-box">{trustAction.workspace.cwd}</code><div className="trust-options"><button className="primary" onClick={() => void openRuntime(trustAction.workspace, trustAction.sessionRef, true)}>信任此项目并加载资源</button><button className="secondary" onClick={() => void openRuntime(trustAction.workspace, trustAction.sessionRef, false)}>仅加载用户级配置与扩展</button></div></Modal>}
     {modal === 'devices' && <Modal title="设备与远程连接" wide onClose={() => { setModal(null); setPairing(undefined); }}><div className="settings-grid"><section><span className="eyebrow">连接这台主机</span><h3>让工作跟着你走</h3><p className="modal-description">手机或其他 WebUI 打开此主机的可访问地址，输入一次性配对码。已有会话会继续在主机上运行。</p><label>新设备权限<select value={pairRole} onChange={e => setPairRole(e.target.value as 'viewer' | 'operator')}><option value="operator">操作与审批</option><option value="viewer">仅查看</option></select></label><button className="primary" onClick={() => void client.devices.pair(pairRole === 'viewer' ? ['read'] : ['read', 'operate', 'approve']).then(setPairing).catch(fail)}><Icon name="phone" size={16} />生成配对码</button>{pairing && <div className="pairing-code"><small>单次有效 · {new Date(pairing.expiresAt).toLocaleTimeString()} 前使用</small><code>{pairing.code}</code><button className="text-button" onClick={() => void navigator.clipboard.writeText(pairing.code).then(() => setNotice('配对码已复制'))}><Icon name="copy" size={14} />复制</button></div>}<div className="connection-note"><Icon name="globe" size={17} /><p>本机地址：<code>{location.origin}</code><br />外部访问需要主机监听对应网络接口，并配置 HTTPS 或私人加密网络。启动参数见 README。</p></div></section><section><span className="eyebrow">已授权设备</span><h3>管理连接权限</h3><div className="device-list">{devices.map(device => <div key={device.id}><span className="device-icon"><Icon name={/手机|Mobile/i.test(device.name) ? 'phone' : 'globe'} size={20} /></span><span><strong>{device.name}{device.id === host.device.id ? '（当前）' : ''}</strong><small>{device.scopes.includes('admin') ? '管理员' : device.scopes.includes('operate') ? '操作与审批' : '仅查看'} · {new Date(device.lastSeen).toLocaleDateString()}</small></span>{device.id !== host.device.id && <button className="text-button danger" onClick={() => void client.devices.revoke(device.id).then(() => client.devices.list()).then(setDevices).catch(fail)}>撤销</button>}</div>)}</div><button className="text-button" onClick={() => void client.devices.list().then(setDevices).catch(fail)}><Icon name="refresh" size={14} />刷新设备</button></section></div></Modal>}
     {file && fileModalOpen && <Modal title={folderName(file.path)} wide className="file-preview-modal" onClose={() => setFileModalOpen(false)}><FilePreview file={file} fileDiff={fileDiff} diffLoading={fileDiffLoading} gitAvailable={workspaceDiff?.gitAvailable} initialMode={filePreviewMode} canOperate={can('operate')} onRefreshDiff={path => void refreshFileDiff(path)} onReference={path => { setFileModalOpen(false); navigate('chat', () => { setDraft(previous => previous + (previous ? '\n\n' : '') + '参考项目文件：' + path + '\n'); setTimeout(() => input.current?.focus(), 0); }); }} /></Modal>}

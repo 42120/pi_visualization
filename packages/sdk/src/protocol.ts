@@ -6,9 +6,10 @@ export interface AuthSecurityInfo { passwordEnabled: boolean; totpEnabled: boole
 export interface TotpSetupInfo { secret: string; otpauthUrl: string }
 export interface HostNetworkConfig { host: string; port: number; allowInsecure: boolean; allowedOrigins: string[]; tlsCert?: string; tlsKey?: string }
 export interface HostNetworkStatus { config: HostNetworkConfig; active: { url: string; host: string; port: number; tls: boolean; allowInsecure: boolean; allowedOrigins: string[] }; restartRequired: boolean }
-export interface HostInfo { protocolVersion: 1; hostId: string; name: string; version: string; piVersion: string; initialCwd: string; agentDir: string; roots: string[]; device: Device; runtimes: RuntimeSummary[]; historyLocations: string[] }
+export interface HostInfo { protocolVersion: 1; hostId: string; name: string; version: string; piVersion: string; initialCwd: string; homeDir?: string; agentDir: string; roots: string[]; device: Device; runtimes: RuntimeSummary[]; historyLocations: string[] }
 export interface Workspace { id: string; cwd: string; name: string; sessionDir: string; trusted: boolean | null; needsTrust: boolean }
-export interface Directory { path: string; parent: string | null; directories: { name: string; path: string }[]; roots: string[] }
+export interface DirectoryPreview { sessionCount: number; latestSessionAt?: string; isGitRepo: boolean; hasPiConfig: boolean; markers: string[]; readmeSnippet?: string }
+export interface Directory { path: string; parent: string | null; directories: { name: string; path: string; isProject?: boolean; sessionCount?: number }[]; files?: { name: string; size: number }[]; roots: string[]; preview?: DirectoryPreview }
 export interface SessionInfo { ref: string; id: string; cwd: string; name?: string; created: string; modified: string; messageCount: number; firstMessage: string; runtimeId?: string; parentSessionPath?: string }
 export interface ContentBlock { type: string; text?: string; thinking?: string; data?: string; mimeType?: string; id?: string; name?: string; arguments?: Record<string, unknown>; [key: string]: unknown }
 export interface TranscriptMessage { role: string; content: string | ContentBlock[]; timestamp?: number; toolCallId?: string; toolName?: string; isError?: boolean; customType?: string; usage?: Record<string, unknown>; bashCommand?: string; exitCode?: number; cancelled?: boolean; truncated?: boolean; fullOutputPath?: string; fullOutputError?: string; excludeFromContext?: boolean; [key: string]: unknown }

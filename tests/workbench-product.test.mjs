@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {SessionManager} from '@earendil-works/pi-coding-agent';
+import {startServer} from '../packages/app/dist/server/index.js';
 import {createWorkbenchClient} from '../packages/sdk/dist/index.js';
 import {tsImport} from 'tsx/esm/api';
 import {fixture,ready,waitFor} from './helpers.mjs';
@@ -121,4 +123,36 @@ test('command matching prioritizes exact and shortest matches across composer su
   ];
   assert.deepEqual(rankPaletteItems(actions,'/p').map(a=>a.label),['/p','/plan','/plan-review','Discuss /plan architecture in session']);
   assert.deepEqual(rankPaletteItems(actions,'/plan').map(a=>a.label),['/plan','/plan-review','Discuss /plan architecture in session']);
+});
+
+test('default serve startup preserves historical recent and native session projects across working directories', async t=>{
+  const root=await mkdtemp(join(tmpdir(),'pi-webui-roots-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const agentDir=join(root,'agent');const stateDir=join(root,'state');
+  const launchDir=join(root,'launch','home');const oldRecent=join(root,'other-disk','demo-app');const oldNative=join(root,'archive-disk','cli-project');
+  await mkdir(agentDir,{recursive:true});await mkdir(stateDir,{recursive:true});
+  await mkdir(launchDir,{recursive:true});await mkdir(oldRecent,{recursive:true});await mkdir(oldNative,{recursive:true});
+  await writeFile(join(stateDir,'preferences.json'),JSON.stringify({recent:[await realpath(oldRecent)],settings:{}}));
+  const oldNativeReal=await realpath(oldNative);
+  const nativeSessionDir=join(agentDir,'sessions','--archive-disk-cli-project--');
+  await mkdir(nativeSessionDir,{recursive:true});
+  const sm=SessionManager.create(oldNativeReal,nativeSessionDir);
+  sm.appendMessage({role:'user',content:[{type:'text',text:'Historical CLI prompt'}],timestamp:Date.now()});
+  await writeFile(join(oldRecent,'README.md'),'# Demo App\nPreview summary line');
+  await mkdir(join(oldRecent,'.pi'),{recursive:true});
+  const host=await startServer({cwd:launchDir,agentDir,stateDir,port:0});t.after(()=>host.close());
+  const client=createWorkbenchClient({baseUrl:host.url});
+  await client.connect(host.auth.bootstrap,'Serve roots test');
+  const hostInfo=await client.host.describe();
+  assert.ok(hostInfo.homeDir,'host metadata exposes homeDir for default existing-project selection');
+  const recent=(await client.workspaces.recent()).map(w=>w.cwd);
+  assert.ok(recent.includes(await realpath(oldRecent)),'saved recent project outside launch cwd stays visible');
+  assert.ok(recent.includes(oldNativeReal),'native historical session project automatically surfaces in recent projects');
+  const browsed=await client.workspaces.browse(oldRecent);
+  assert.ok(browsed.parent,'parent directory is clickable when outside launch cwd');
+  assert.ok(browsed.files?.some(f=>f.name==='README.md'),'browse exposes files inside folder');
+  assert.equal(browsed.preview?.hasPiConfig,true);
+  assert.match(browsed.preview?.readmeSnippet??'',/Preview summary line/);
+  const all=(await client.sessions.list()).map(s=>s.cwd);
+  assert.ok(all.includes(oldNativeReal),'native historical session project outside launch cwd stays visible');
+  await assert.rejects(client.workspaces.open('/etc'),e=>e.code==='WORKSPACE_ACCESS_DENIED');
 });
