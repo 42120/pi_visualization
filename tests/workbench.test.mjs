@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import {readFile, writeFile, stat, symlink} from 'node:fs/promises';
 import {join, dirname} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -384,4 +385,42 @@ test('password, TOTP 2FA, scoped API keys, and host listen configuration', {time
   assert.deepEqual(netUpdated.active.allowedOrigins, ['http://127.0.0.1:5173']);
   const hostJson = JSON.parse(await readFile(join(f.stateDir, 'host.json'), 'utf8'));
   assert.equal(hostJson.port, 4888);
+});
+
+test('file preview (svg source) and workspace git diff viewer endpoint', {timeout: 60000}, async t => {
+  const f = await fixture(); t.after(() => f.close());
+
+  await writeFile(join(f.cwd, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>');
+  const svgFile = await f.client.files.read(f.workspace.id, 'icon.svg');
+  assert.equal(svgFile.mimeType, 'image/svg+xml');
+  assert.ok(svgFile.content?.includes('<circle'), 'SVG readFile exposes source text alongside SVG MIME');
+
+  const nonGitDiff = await f.client.files.diff(f.workspace.id);
+  assert.equal(nonGitDiff.gitAvailable, false);
+  assert.deepEqual(nonGitDiff.files, []);
+
+  const git = (...args) => execFileSync('git', args, {cwd: f.cwd, encoding: 'utf8'});
+  git('init');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test User');
+  await writeFile(join(f.cwd, 'tracked.txt'), 'line1\nline2\n');
+  git('add', 'tracked.txt');
+  git('commit', '-m', 'init');
+
+  await writeFile(join(f.cwd, 'tracked.txt'), 'line1\nline2-updated\nline3\n');
+  const fullDiff = await f.client.files.diff(f.workspace.id);
+  assert.equal(fullDiff.gitAvailable, true);
+  const modified = fullDiff.files.find(item => item.path === 'tracked.txt');
+  const untracked = fullDiff.files.find(item => item.path === 'icon.svg');
+  assert.equal(modified?.status, 'modified');
+  assert.equal(modified?.additions, 2);
+  assert.equal(modified?.deletions, 1);
+  assert.match(modified?.patch ?? '', /\+line2-updated/);
+  assert.equal(untracked?.status, 'untracked');
+  assert.match(untracked?.patch ?? '', /\+<svg/);
+
+  const singleDiff = await f.client.files.diff(f.workspace.id, 'tracked.txt');
+  assert.equal(singleDiff.files.length, 1);
+  assert.equal(singleDiff.files[0].path, 'tracked.txt');
+  await assert.rejects(f.client.files.diff(f.workspace.id, '../outside.txt'), e => e.code === 'PATH_OUTSIDE_WORKSPACE');
 });

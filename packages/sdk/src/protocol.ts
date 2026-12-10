@@ -41,6 +41,9 @@ export interface SubmitInput { runtimeId: string; requestId?: string; text: stri
 export interface OpenSessionInput { workspaceId?: string; sessionRef?: string; trust?: boolean; model?: string; thinking?: string }
 export interface FilePage { path: string; entries: { name: string; path: string; type: 'file' | 'directory'; size: number }[] }
 export interface FileContent { path: string; content?: string; mimeType: string; size: number; truncated?: boolean; downloadUrl: string }
+export type DiffFileStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
+export interface DiffEntry { path: string; oldPath?: string; status: DiffFileStatus; staged: boolean; additions: number; deletions: number; patch: string; truncated?: boolean }
+export interface WorkspaceDiff { gitAvailable: boolean; branch?: string; files: DiffEntry[]; truncated?: boolean }
 export interface ResourceSource { id: string; label: string; path: string; scope: 'user' | 'project' | 'package'; exists: boolean; writable: boolean; canCreateSkill: boolean }
 export interface ManagedResource { id: string; kind: 'skill' | 'instruction'; sourceId: string; path: string; name: string; description: string; exists: boolean; writable: boolean; enabled: boolean; loaded?: boolean; native: boolean; requiresTrust: boolean; diagnostics: string[] }
 export interface ResourceCatalog { sources: ResourceSource[]; skills: ManagedResource[]; instructions: ManagedResource[]; diagnostics: string[]; runtimeId?: string }

@@ -109,4 +109,4 @@ npm run check:packages
 - **允许**：个人使用、学术研究、非营利教学、个人自部署及基于非商业目的的源码修改与再分发（需保留完整版权与许可声明）。
 - **禁止**：未经版权方书面授权的任何商业使用、商业分发、软件售卖、商业产品捆绑或收费 SaaS / 云服务托管。
 
-Copyright © 2026 [caigo33](https://github.com/caigo33/pi_visualization).
+Copyright © 2026 [lilongang (caigo33)](https://github.com/caigo33/pi_visualization).

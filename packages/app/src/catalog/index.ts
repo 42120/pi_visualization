@@ -1,10 +1,13 @@
+import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {existsSync,statSync,readFileSync} from 'node:fs';
 import {readdir,realpath,stat} from 'node:fs/promises';
 import {basename,dirname,join,resolve,relative,isAbsolute,sep} from 'node:path';
+import {promisify} from 'node:util';
 import {SessionManager,SettingsManager,ProjectTrustStore,hasTrustRequiringProjectResources,parseSessionEntries,CURRENT_SESSION_VERSION,sessionEntryToContextMessages} from '@earendil-works/pi-coding-agent';
 import type {SessionEntry,FileEntry} from '@earendil-works/pi-coding-agent';
-import type {Workspace,SessionInfo,SessionPreview,Directory,TranscriptMessage,TreeNode,FilePage,FileContent} from '@pi-webui/sdk/protocol';
+import type {Workspace,SessionInfo,SessionPreview,Directory,TranscriptMessage,TreeNode,FilePage,FileContent,WorkspaceDiff,DiffEntry,DiffFileStatus} from '@pi-webui/sdk/protocol';
+const execFileAsync=promisify(execFile);
 import {Store} from '../server/store.js';
 import {assert,ApiError} from '../server/errors.js';
 export const identity=(path:string)=>createHash('sha256').update(path).digest('hex').slice(0,24);
@@ -93,6 +96,11 @@ export class Catalog {
   }
   preferences(){return this.store.value;}
   savePreferences(settings:Record<string,unknown>){this.store.value.settings={...this.store.value.settings,...settings};this.store.save();}
+  private assertSafePath(ws:Workspace,rawPath:string){
+    const resolved=resolve(ws.cwd,rawPath);assert(inside(ws.cwd,resolved),'PATH_OUTSIDE_WORKSPACE','File is outside this workspace.',403);
+    const components=relative(ws.cwd,resolved).split(sep);assert(!components.some(p=>['.ssh','.aws','.gnupg','.codex'].includes(p))&&!inside(this.agentDir,resolved)&&!inside(this.stateDir,resolved),'PRIVATE_PATH','This path is not exposed by the file browser.',403);
+    return{resolved,rel:relative(ws.cwd,resolved)};
+  }
   async filePath(workspaceId:string,path:string){
     const ws=this.getWorkspace(workspaceId);const full=await realpath(resolve(ws.cwd,path));assert(inside(ws.cwd,full),'PATH_OUTSIDE_WORKSPACE','File is outside this workspace.',403);
     const components=relative(ws.cwd,full).split(sep);assert(!components.some(p=>['.ssh','.aws','.gnupg','.codex'].includes(p))&&!inside(this.agentDir,full)&&!inside(this.stateDir,full),'PRIVATE_PATH','This path is not exposed by the file browser.',403);
@@ -106,8 +114,85 @@ export class Catalog {
   async readFile(workspaceId:string,path:string):Promise<FileContent>{
     const{full,rel}=await this.filePath(workspaceId,path);const s=await stat(full);assert(s.isFile(),'NOT_A_FILE','Select a file.');
     const ext=full.split('.').pop()?.toLowerCase();const image:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',svg:'image/svg+xml',pdf:'application/pdf'};
+    const binary=new Set(['png','jpg','jpeg','webp','gif','pdf']);
     const mimeType=image[ext??'']??'text/plain';const downloadUrl='/api/v1/download?workspaceId='+workspaceId+'&path='+encodeURIComponent(rel);
-    const content=s.size<2*1024*1024&&!image[ext??'']?readFileSync(full,'utf8'):undefined;
+    const content=s.size<2*1024*1024&&!binary.has(ext??'')?readFileSync(full,'utf8'):undefined;
     return{path:rel,mimeType,size:s.size,content:content?.includes('\u0000')?undefined:content?.slice(0,200000),truncated:(content?.length??0)>200000,downloadUrl};
+  }
+  private async gitRun(cwd:string,args:string[]){
+    const{stdout}=await execFileAsync('git',args,{cwd,timeout:4000,maxBuffer:4*1024*1024,encoding:'utf8'});
+    return stdout;
+  }
+  async diff(workspaceId:string,path?:string):Promise<WorkspaceDiff>{
+    const ws=this.getWorkspace(workspaceId);
+    let targetRel='';
+    if(path){
+      const safe=this.assertSafePath(ws,path);targetRel=safe.rel;
+      if(existsSync(safe.resolved)){const real=await realpath(safe.resolved);assert(inside(ws.cwd,real),'PATH_OUTSIDE_WORKSPACE','File is outside this workspace.',403);}
+    }
+    let gitRoot='';
+    try{gitRoot=await realpath((await this.gitRun(ws.cwd,['rev-parse','--show-toplevel'])).trim());}catch{return{gitAvailable:false,files:[]};}
+    let branch='';
+    try{branch=(await this.gitRun(ws.cwd,['branch','--show-current'])).trim()||(await this.gitRun(ws.cwd,['rev-parse','--short','HEAD'])).trim();}catch{}
+    let hasHead=false;
+    try{await this.gitRun(ws.cwd,['rev-parse','--verify','HEAD']);hasHead=true;}catch{}
+    const statusArgs=['-c','core.quotePath=false','status','--porcelain=v1','-z','-uall'];
+    if(targetRel)statusArgs.push('--',targetRel);
+    let statusRaw='';
+    try{statusRaw=await this.gitRun(ws.cwd,statusArgs);}catch{return{gitAvailable:false,files:[]};}
+    const tokens=statusRaw.split('\0').filter(Boolean);
+    interface RawItem{xy:string;path:string;oldPath?:string;abs:string}
+    const items:RawItem[]=[];
+    for(let i=0;i<tokens.length;i++){
+      const token=tokens[i];const xy=token.slice(0,2);const fileToken=token.slice(3);
+      let oldToken:string|undefined;
+      if((xy[0]==='R'||xy[0]==='C'||xy[1]==='R'||xy[1]==='C')&&i+1<tokens.length)oldToken=tokens[++i];
+      const abs=resolve(gitRoot,fileToken);const rel=relative(ws.cwd,abs);
+      if(!inside(ws.cwd,abs))continue;
+      const parts=rel.split(sep);
+      if(parts.some(p=>['.ssh','.aws','.gnupg','.codex'].includes(p))||inside(this.agentDir,abs)||inside(this.stateDir,abs))continue;
+      const oldRel=oldToken?relative(ws.cwd,resolve(gitRoot,oldToken)):undefined;
+      items.push({xy,path:rel,oldPath:oldRel,abs});
+    }
+    const maxFiles=targetRel?1:60;const truncatedList=items.length>maxFiles;const limited=items.slice(0,maxFiles);
+    const countChanges=(patch:string)=>{let additions=0,deletions=0;for(const line of patch.split('\n')){if(line.startsWith('+')&&!line.startsWith('+++ '))additions++;else if(line.startsWith('-')&&!line.startsWith('--- '))deletions++;}return{additions,deletions};};
+    const files:DiffEntry[]=[];
+    for(const item of limited){
+      const x=item.xy[0],y=item.xy[1];
+      let status:DiffFileStatus='modified';
+      if(item.xy==='??')status='untracked';
+      else if(x==='D'||y==='D')status='deleted';
+      else if(x==='R'||y==='R')status='renamed';
+      else if(x==='A'||y==='A')status='added';
+      const staged=x!==' '&&x!=='?';
+      let patch='';let truncated=false;
+      if(status==='untracked'){
+        try{
+          const s=await stat(item.abs);
+          if(s.isFile()&&s.size<=256*1024){
+            const text=readFileSync(item.abs,'utf8');
+            if(!text.includes('\u0000')){
+              const lines=text.replace(/\r\n/g,'\n').split('\n');
+              if(lines.length>1&&lines[lines.length-1]==='')lines.pop();
+              patch=[`diff --git a/${item.path} b/${item.path}`,'new file mode 100644','--- /dev/null',`+++ b/${item.path}`,`@@ -0,0 +1,${lines.length} @@`,...lines.map(l=>'+'+l)].join('\n');
+            }
+          }
+        }catch{}
+      }else{
+        try{
+          if(hasHead){
+            patch=await this.gitRun(gitRoot,['diff','--no-color','HEAD','--',relative(gitRoot,item.abs)]);
+          }else{
+            const a=await this.gitRun(gitRoot,['diff','--no-color','--cached','--',relative(gitRoot,item.abs)]).catch(()=>'');
+            const b=await this.gitRun(gitRoot,['diff','--no-color','--',relative(gitRoot,item.abs)]).catch(()=>'');
+            patch=[a,b].filter(Boolean).join('\n');
+          }
+        }catch{}
+      }
+      if(patch.length>120000){patch=patch.slice(0,120000);truncated=true;}
+      const{additions,deletions}=countChanges(patch);
+      files.push({path:item.path,...(item.oldPath?{oldPath:item.oldPath}:{}),status,staged,additions,deletions,patch,truncated});
+    }
+    return{gitAvailable:true,branch:branch||undefined,files,truncated:truncatedList};
   }
 }

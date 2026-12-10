@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import type { TranscriptMessage, ContentBlock } from '@pi-webui/sdk';
 import Icon from './Icon';
 import { formatTokens } from './format';
+import { DiffViewer, extractToolEditPatch, looksLikeUnifiedDiff } from './DiffViewer';
 
 const markdownComponents = {
   a: ({ children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props} target="_blank" rel="noreferrer noopener">{children}</a>,
@@ -155,9 +156,11 @@ function messageText(message: TranscriptMessage) {
 function ToolResultBody({ message }: { message: TranscriptMessage }) {
   const content = message.content;
   return <div className={`tool-call-result ${message.isError ? 'is-error' : ''}`}>
-    {typeof content === 'string' ? <pre>{content}</pre> : (content ?? []).map((block, i) => block.type === 'image' && block.data
-      ? <img key={i} className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="工具结果图片" />
-      : <pre key={i}>{block.text ?? JSON.stringify(block, null, 2)}</pre>)}
+    {typeof content === 'string'
+      ? (looksLikeUnifiedDiff(content) ? <DiffViewer patch={content} compact /> : <pre>{content}</pre>)
+      : (content ?? []).map((block, i) => block.type === 'image' && block.data
+        ? <img key={i} className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="工具结果图片" />
+        : (block.text && looksLikeUnifiedDiff(block.text) ? <DiffViewer key={i} patch={block.text} compact /> : <pre key={i}>{block.text ?? JSON.stringify(block, null, 2)}</pre>))}
   </div>;
 }
 function ToolResultDetails({ message }: { message: TranscriptMessage }) {
@@ -175,7 +178,9 @@ function ToolResultDetails({ message }: { message: TranscriptMessage }) {
         <Icon name="down" size={13} />
       </summary>
       <div className="tool-output">
-        {typeof message.content === 'string' ? <pre>{message.content}</pre> : (message.content ?? []).map((block, i) => block.type === 'image' ? <Block key={i} block={block} /> : <pre key={i}>{block.text ?? JSON.stringify(block)}</pre>)}
+        {typeof message.content === 'string'
+          ? (looksLikeUnifiedDiff(message.content) ? <DiffViewer patch={message.content} compact /> : <pre>{message.content}</pre>)
+          : (message.content ?? []).map((block, i) => block.type === 'image' ? <Block key={i} block={block} /> : (block.text && looksLikeUnifiedDiff(block.text) ? <DiffViewer key={i} patch={block.text} compact /> : <pre key={i}>{block.text ?? JSON.stringify(block)}</pre>))}
         {(message.truncated || message.fullOutputError || message.fullOutputPath) && <p className="muted bash-truncation-note">{message.fullOutputError ? `输出已截断（完整输出保存失败：${message.fullOutputError}）` : message.fullOutputPath ? `输出已截断，完整日志：${message.fullOutputPath}` : '输出已截断'}</p>}
       </div>
     </details>
@@ -186,6 +191,8 @@ const ToolCallRows = memo(function ToolCallRows({ calls, streaming }: { calls: T
     {calls.map((call, i) => {
       const result = call.result;
       const state = result ? (result.isError ? 'error' : 'done') : streaming ? 'pending' : 'idle';
+      const editPatch = extractToolEditPatch(String(call.block.name ?? ''), call.block.arguments);
+      const editPath = call.block.arguments && typeof call.block.arguments === 'object' ? (call.block.arguments as Record<string, unknown>).path : undefined;
       return <details className={`tool-call-row ${result?.isError ? 'is-error' : ''}`} key={String(call.block.id ?? i)}>
         <summary>
           <i className={`tool-status ${state}`} />
@@ -195,8 +202,14 @@ const ToolCallRows = memo(function ToolCallRows({ calls, streaming }: { calls: T
           <Icon name="down" size={12} />
         </summary>
         <div className="tool-call-detail">
-          <span className="tool-detail-label">参数</span>
-          <pre className="tool-call-args">{JSON.stringify(call.block.arguments ?? {}, null, 2)}</pre>
+          {editPatch ? <>
+            <span className="tool-detail-label">变更预览</span>
+            <DiffViewer patch={editPatch} title={typeof editPath === 'string' ? editPath : undefined} compact />
+            <details className="tool-raw-args"><summary>原始参数 JSON</summary><pre className="tool-call-args">{JSON.stringify(call.block.arguments ?? {}, null, 2)}</pre></details>
+          </> : <>
+            <span className="tool-detail-label">参数</span>
+            <pre className="tool-call-args">{JSON.stringify(call.block.arguments ?? {}, null, 2)}</pre>
+          </>}
           <span className="tool-detail-label">结果</span>
           {result ? <ToolResultBody message={result} /> : <p className="tool-call-pending">{streaming ? '等待工具返回…' : '此调用没有返回结果。'}</p>}
         </div>
